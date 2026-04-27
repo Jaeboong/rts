@@ -41,6 +41,10 @@ const NO_WAVE = Number.NEGATIVE_INFINITY;
  */
 export class ScriptedAI implements Player {
   readonly team: Team;
+  // Phase 54: build-order steps fire on tick boundaries hundreds of ticks
+  // apart, so 5-tick (4Hz) view freshness is more than fine. Saves ~80% of
+  // the per-tick buildView cost on the enemy side during combat spikes.
+  readonly viewIntervalTicks = 5;
   private readonly world: World;
   private readonly tier: ScriptedAITier;
   private currentStep = 0;

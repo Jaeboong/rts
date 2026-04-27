@@ -1,11 +1,7 @@
 import { CELL, type Entity, type EntityId } from '../../types';
+import { markDead, type World } from '../world';
 import { requestPath, shouldRepath } from './movement';
-import {
-  ensureSpatialGrid,
-  queryRadius,
-  rebuildSpatialGrid,
-} from './spatial-grid';
-import type { World } from '../world';
+import { ensureSpatialGrid, queryRadius } from './spatial-grid';
 
 // Reusable scratch buffers for queryRadius results — avoids per-call array
 // allocation on the hot path (called for every armed entity every tick).
@@ -13,14 +9,11 @@ const acquireCandidates: EntityId[] = [];
 const hasHostileCandidates: EntityId[] = [];
 
 export function combatSystem(world: World, dt: number): void {
-  // Authoritative rebuild: positions can change between consecutive system
-  // calls (movementSystem runs between two combat ticks; tests mutate `pos`
-  // directly), so we never trust a stale grid here. This rebuild is also
-  // required mid-tick because productionSystem (simulate.ts:35) runs AFTER
-  // collision's rebuild and may spawn fresh units that aren't yet in the
-  // grid. ensureSpatialGrid() doesn't help — its empty-flag stays false
-  // after collision rebuilds, even though the new entities arrived after.
-  rebuildSpatialGrid(world);
+  // Phase 54: no per-call rebuild — addEntity / movementSystem / runCollisionSystem
+  // all keep the spatial grid incrementally fresh. ensureSpatialGrid only
+  // reseeds in the empty-but-non-empty-world bootstrap edge case (e.g. tests
+  // that mutate world.entities directly without going through addEntity).
+  ensureSpatialGrid(world);
 
   // Tick attack-effect timers on all entities (incl. those without attackRange).
   // Decoupled from the attack loop so a combatant that just lost its target still cools.
@@ -47,48 +40,43 @@ export function combatSystem(world: World, dt: number): void {
     if (e.command && e.command.type === 'attack') {
       if (!target || target.dead) {
         e.command = null;
-        e.path = null;
+        // Path NOT nulled — let the unit walk to target's last position. autoAcquire
+        // takes over next tick; if a new target is in sight isPathStale will trip
+        // and repath via the idle-auto-approach branch, otherwise the unit naturally
+        // idles at the dead target's cell.
         e.attackTargetId = null;
       } else {
         const d = dist(e, target);
-        if (d <= e.attackRange) {
-          e.path = null;
-        } else if (isPathStale(e, target) && shouldRepath(e.id)) {
+        if (d > e.attackRange && isPathStale(e, target) && shouldRepath(e.id)) {
           requestPath(world, e, target.pos, target.id);
         }
       }
     }
 
-    // Attack-move auto engage
-    if (e.command && e.command.type === 'attackMove') {
-      if (target && !target.dead) {
-        const d = dist(e, target);
-        if (d <= e.attackRange) {
-          // pause walking to fire
-          e.path = null;
-        }
-      }
-    }
-
-    // Idle auto-approach: sighted but out of attackRange → chase (transient, no command).
+    // Engage repath: no-command auto-engage AND attackMove both chase the engaged
+    // target (combat-controlled path replaces the pre-engagement attackMove path
+    // toward cmd.target). Without this, attackMove walks past hostiles via cmd.target's
+    // route and edge-of-range oscillation produces the "stutter forward" pattern.
+    // The 'attack' command has its own branch above; 'move' walks straight (no chase).
     // Guarded on speed>0 so static turrets don't request paths.
+    const isEngageRepath =
+      !e.command || e.command.type === 'attackMove';
     if (
-      !e.command &&
+      isEngageRepath &&
       target &&
       !target.dead &&
       e.speed !== undefined &&
       e.speed > 0
     ) {
       const d = dist(e, target);
-      if (d <= e.attackRange) {
-        e.path = null;
-      } else if (isPathStale(e, target) && shouldRepath(e.id)) {
+      if (d > e.attackRange && isPathStale(e, target) && shouldRepath(e.id)) {
         requestPath(world, e, target.pos, target.id);
       }
     }
 
     if (!target || target.dead) {
       e.attackTargetId = null;
+      e.combatHold = false;
       e.attackCooldown = Math.max(0, (e.attackCooldown ?? 0) - dt);
       continue;
     }
@@ -96,11 +84,20 @@ export function combatSystem(world: World, dt: number): void {
     e.attackTargetId = target.id;
     const d = dist(e, target);
     if (d > e.attackRange) {
+      e.combatHold = false;
       e.attackCooldown = Math.max(0, (e.attackCooldown ?? 0) - dt);
       continue;
     }
 
-    // In range: face target, then tick cooldown and fire.
+    // In range: hold movement only for engage modes (no command / attack / attackMove).
+    // Plain 'move' bypasses the hold so a user-issued move command isn't pinned by
+    // opportunistic combat. 'gather'/'build' likewise — workers don't have attackRange
+    // anyway but we keep the gate explicit to document intent.
+    const engageMode =
+      !e.command ||
+      e.command.type === 'attack' ||
+      e.command.type === 'attackMove';
+    e.combatHold = engageMode;
     if (e.facing !== undefined) {
       e.facing = Math.atan2(target.pos.y - e.pos.y, target.pos.x - e.pos.x);
     }
@@ -112,8 +109,50 @@ export function combatSystem(world: World, dt: number): void {
       target.hp -= e.attackDamage ?? 0;
       e.attackCooldown = e.attackInterval ?? 1;
       e.attackEffectMs = 200;
-      if (target.hp <= 0) target.dead = true;
+      if (target.hp <= 0) markDead(world, target.id);
     }
+  }
+
+  if (traceCountdown > 0) {
+    emitTraceTick(world);
+    traceCountdown--;
+    traceTick++;
+  }
+}
+
+// Diagnostic: per-tick console log of the first 3 alive player marines for the
+// next N ticks. Triggered from the browser devtools via `window.__rts2Trace(30)`.
+// Emitted AFTER combat's per-entity decisions so the captured state reflects
+// the values movement / driveCommands will see next tick.
+let traceCountdown = 0;
+let traceTick = 0;
+
+export function startCombatTrace(ticks = 30): string {
+  traceCountdown = ticks;
+  traceTick = 0;
+  return `[rts2] combat trace armed for ${ticks} ticks`;
+}
+
+function emitTraceTick(world: World): void {
+  const marines: Entity[] = [];
+  for (const e of world.entities.values()) {
+    if (e.kind !== 'marine') continue;
+    if (e.team !== 'player') continue;
+    if (e.dead) continue;
+    marines.push(e);
+    if (marines.length >= 3) break;
+  }
+  for (const m of marines) {
+    const target =
+      m.attackTargetId !== null && m.attackTargetId !== undefined
+        ? world.entities.get(m.attackTargetId)
+        : null;
+    const dToTarget =
+      target && !target.dead ? Math.round(dist(m, target)) : -1;
+    const cmdType = m.command?.type ?? 'none';
+    console.log(
+      `[trace t=${traceTick}] m${m.id} pos=(${Math.round(m.pos.x)},${Math.round(m.pos.y)}) path=${m.path?.length ?? -1} hold=${m.combatHold ? 1 : 0} cmd=${cmdType} tgt=${m.attackTargetId ?? -1} d=${dToTarget}`,
+    );
   }
 }
 
@@ -133,6 +172,22 @@ export function combatSystem(world: World, dt: number): void {
 // marine can two-shot is bad value. Marines/turrets stay neutral on weight.
 function autoAcquire(world: World, e: Entity): EntityId | null {
   const range = e.sightRange ?? e.attackRange ?? 0;
+  // Target stickiness: keep the current attackTargetId if it's still alive,
+  // hostile, and within sight. Without this, HP fluctuations reshuffle the
+  // focus-fire scoring every tick and units oscillate between candidates,
+  // causing isPathStale to trip and the unit to re-aim mid-stride. SC-style
+  // lock-on: commit to one target until it dies or breaks sight.
+  if (e.attackTargetId !== null && e.attackTargetId !== undefined) {
+    const current = world.entities.get(e.attackTargetId);
+    if (
+      current &&
+      !current.dead &&
+      isHostile(e, current) &&
+      dist(e, current) <= range
+    ) {
+      return current.id;
+    }
+  }
   const isTankShooter = e.kind === 'tank' || e.kind === 'tank-light';
   let bestAttackerId: EntityId | null = null;
   let bestAttackerScore = Infinity;
@@ -226,7 +281,15 @@ export function hasHostileInAttackRange(world: World, e: Entity): boolean {
   return false;
 }
 
-// Path is stale if missing/empty OR target drifted ≥ 1 cell from where the path was aimed.
+// Path is stale when target drifts farther than this many cells from where the
+// path was aimed. 1 cell was too tight: a moving target drifted past it within
+// 0.2s and triggered a repath every shouldRepath window (0.5s), making units
+// turn-around mid-stride and stutter their approach. 3 cells (~0.7s of marine
+// movement) lets the path resolve naturally before re-aiming.
+const PATH_STALE_THRESHOLD_CELLS = 3;
+const PATH_STALE_THRESHOLD_PX_SQ =
+  PATH_STALE_THRESHOLD_CELLS * CELL * (PATH_STALE_THRESHOLD_CELLS * CELL);
+
 function isPathStale(e: Entity, target: Entity): boolean {
   if (!e.path || e.path.length === 0) return true;
   if (!e.pathTargetCell) return true;
@@ -234,7 +297,7 @@ function isPathStale(e: Entity, target: Entity): boolean {
   const aimedY = e.pathTargetCell.y * CELL + CELL / 2;
   const dx = target.pos.x - aimedX;
   const dy = target.pos.y - aimedY;
-  return dx * dx + dy * dy > CELL * CELL;
+  return dx * dx + dy * dy > PATH_STALE_THRESHOLD_PX_SQ;
 }
 
 function isHostile(self: Entity, other: Entity): boolean {

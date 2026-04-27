@@ -6,6 +6,18 @@ export interface PathReq {
   toCell: { x: number; y: number };
 }
 
+export const findPathStats = { lastVisited: 0, lastSucceeded: false };
+
+// Worst-case 256² grid scan ≈ 80k pops (~73ms freeze measured on an unreachable
+// target). Cap bounds a single findPath call to roughly a third of that. Sized
+// at ~3× the largest measured *reachable* pop count (10,681 across the existing
+// AI-vs-AI sim tests, where a unit pathing across the full map through a dense
+// obstacle field hits the upper end) so the cap stays a safety net — reachable
+// paths under realistic obstacle density are unaffected. Lowering this further
+// risks aborting legitimate cross-map paths; if perf demands a tighter bound,
+// instrument first to confirm reachable maxima haven't grown.
+export const FIND_PATH_MAX_VISIT = 30000;
+
 const NEIGHBORS: Array<[number, number, number]> = [
   [1, 0, 1],
   [-1, 0, 1],
@@ -79,9 +91,17 @@ export function findPath(
   toCellY: number,
   ignoreId: number = -1,
 ): Vec2[] | null {
-  if (!inBounds(toCellX, toCellY)) return null;
+  if (!inBounds(toCellX, toCellY)) {
+    findPathStats.lastVisited = 0;
+    findPathStats.lastSucceeded = false;
+    return null;
+  }
 
-  if (fromCellX === toCellX && fromCellY === toCellY) return [];
+  if (fromCellX === toCellX && fromCellY === toCellY) {
+    findPathStats.lastVisited = 0;
+    findPathStats.lastSucceeded = true;
+    return [];
+  }
 
   const total = GRID_W * GRID_H;
   const buffers = ensureBuffers(total);
@@ -104,9 +124,14 @@ export function findPath(
   const open = new BinaryHeap();
   open.push(startIdx, fScore[startIdx]);
 
+  let visitedCount = 0;
   while (open.size() > 0) {
     const current = open.pop();
+    visitedCount++;
+    if (visitedCount > FIND_PATH_MAX_VISIT) break;
     if (current === goalIdx) {
+      findPathStats.lastVisited = visitedCount;
+      findPathStats.lastSucceeded = true;
       return reconstruct(cameFrom, gens, gen, current, fromCellX, fromCellY);
     }
     // visited bit only meaningful when stamped this generation; otherwise
@@ -159,6 +184,8 @@ export function findPath(
       }
     }
   }
+  findPathStats.lastVisited = visitedCount;
+  findPathStats.lastSucceeded = false;
   return null;
 }
 

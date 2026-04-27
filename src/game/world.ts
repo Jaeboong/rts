@@ -10,7 +10,12 @@ import {
 } from '../types';
 import { TILE_DEFS } from './map/tiles';
 import type { TileKind } from './map/types';
-import { createSpatialGrid, type SpatialGrid } from './systems/spatial-grid';
+import {
+  addEntityToGrid,
+  createSpatialGrid,
+  removeEntityFromGrid,
+  type SpatialGrid,
+} from './systems/spatial-grid';
 
 export interface World {
   tickCount: number;
@@ -28,6 +33,10 @@ export interface World {
   // Broad-phase spatial index — rebuilt on demand by combat/collision systems.
   // See systems/spatial-grid.ts for invariants on freshness vs lazy fill.
   spatialGrid: SpatialGrid;
+  // Phase 54: ids of entities flipped dead this tick (or earlier). Drained by
+  // cleanupDead at end-of-tick to remove the entity + release stamped resources
+  // without a per-tick full entity scan.
+  deathQueue: EntityId[];
 }
 
 export function createWorld(): World {
@@ -51,6 +60,7 @@ export function createWorld(): World {
     placement: null,
     attackMode: false,
     spatialGrid: createSpatialGrid(),
+    deathQueue: [],
   };
 }
 
@@ -121,12 +131,20 @@ export function addEntity(world: World, e: Omit<Entity, 'id'>): Entity {
   ) {
     setOccupancy(world, ent.cellX, ent.cellY, ent.sizeW, ent.sizeH, ent.id);
   }
+  // Phase 54: register the new entity in the spatial grid so broad-phase
+  // queries (combat / collision / healing) see it on the very next tick
+  // without a full rebuild.
+  addEntityToGrid(world, ent);
   return ent;
 }
 
 export function removeEntity(world: World, id: EntityId): void {
   const e = world.entities.get(id);
   if (!e) return;
+  // Phase 54: unhook from the spatial grid BEFORE we drop the entity from the
+  // map — otherwise stale ids linger in buckets and queryRadius keeps
+  // returning the dead id until the next rebuild.
+  removeEntityFromGrid(world, id);
   if (
     e.cellX !== undefined &&
     e.cellY !== undefined &&
@@ -137,6 +155,18 @@ export function removeEntity(world: World, id: EntityId): void {
   }
   world.entities.delete(id);
   world.selection.delete(id);
+}
+
+// Phase 54: World mutator that flips `dead` AND records the id in deathQueue
+// for cleanupDead to drain. Idempotent — repeated calls on the same id are
+// no-ops, so combat scoring or test cleanup can call it without risk of
+// double-removal.
+export function markDead(world: World, id: EntityId): void {
+  const e = world.entities.get(id);
+  if (!e) return;
+  if (e.dead) return;
+  e.dead = true;
+  world.deathQueue.push(id);
 }
 
 export function findEntitiesByTeam(world: World, team: Team): Entity[] {
@@ -165,4 +195,5 @@ export function resetWorld(world: World): void {
   world.placement = null;
   world.attackMode = false;
   world.spatialGrid = createSpatialGrid();
+  world.deathQueue.length = 0;
 }

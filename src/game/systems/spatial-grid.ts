@@ -17,16 +17,23 @@ export const BUCKET_PX = 4 * CELL;
 const STRIDE = 4096;
 
 export interface SpatialGrid {
-  // Cleared and rebuilt each tick; never persists beyond one rebuild cycle.
+  // bucketKey → ids that live in that bucket. Maintained incrementally by
+  // addEntityToGrid / removeEntityFromGrid / updateEntityInGrid; rebuilt by
+  // rebuildSpatialGrid for tests / save-load fallback.
   buckets: Map<number, EntityId[]>;
+  // Reverse index: id → bucket-keys it currently occupies. Lets remove/update
+  // unhook the id from each prior bucket without a linear scan over `buckets`.
+  // INVARIANT: for every id in entityBuckets, every bucketKey in the array has
+  // a `buckets` entry that contains the id (and vice versa for live entities).
+  entityBuckets: Map<EntityId, number[]>;
   // Empty hint so consumers can detect "never built" / "freshly cleared" state
   // without iterating buckets. True between createSpatialGrid() and the first
-  // rebuildSpatialGrid() call, AND any time clearSpatialGrid() runs.
+  // insert/rebuild call, AND any time clearSpatialGrid() runs.
   empty: boolean;
 }
 
 export function createSpatialGrid(): SpatialGrid {
-  return { buckets: new Map(), empty: true };
+  return { buckets: new Map(), entityBuckets: new Map(), empty: true };
 }
 
 function bucketKey(bx: number, by: number): number {
@@ -39,35 +46,30 @@ function pxToBucket(px: number): number {
 
 function clearSpatialGrid(grid: SpatialGrid): void {
   grid.buckets.clear();
+  grid.entityBuckets.clear();
   grid.empty = true;
 }
 
-function insertIntoBuckets(
-  grid: SpatialGrid,
-  id: EntityId,
+// Compute the bucket-key set for an AABB in pixel space. Inclusive on both
+// ends so a unit at the boundary (e.g. exactly 64px) appears in both
+// neighbours; broad-phase must over-fetch slightly, never under-fetch.
+function computeBucketKeys(
   left: number,
   top: number,
   right: number,
   bottom: number,
-): void {
-  // Inclusive bucket range covering the entity's AABB. A 1-cell unit at
-  // bucket-edge can straddle 2 buckets along x or y; broad-phase must include
-  // both, otherwise a marine 1px on the wrong side of the boundary is invisible.
+): number[] {
   const bx0 = pxToBucket(left);
   const by0 = pxToBucket(top);
   const bx1 = pxToBucket(right);
   const by1 = pxToBucket(bottom);
+  const keys: number[] = [];
   for (let by = by0; by <= by1; by++) {
     for (let bx = bx0; bx <= bx1; bx++) {
-      const key = bucketKey(bx, by);
-      let arr = grid.buckets.get(key);
-      if (!arr) {
-        arr = [];
-        grid.buckets.set(key, arr);
-      }
-      arr.push(id);
+      keys.push(bucketKey(bx, by));
     }
   }
+  return keys;
 }
 
 // Compute entity AABB in pixels. Buildings/resources have explicit cell
@@ -96,22 +98,86 @@ function entityAabb(e: Entity): { left: number; top: number; right: number; bott
   };
 }
 
+function arraysEqual(a: readonly number[], b: readonly number[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+// Insert a (presumed-fresh) entity into the grid. Idempotent: if the id is
+// already tracked we early-return — duplicate ids in the same bucket would
+// break collision dedupe (each pair would be processed twice).
+export function addEntityToGrid(world: World, e: Entity): void {
+  const grid = world.spatialGrid;
+  if (grid.entityBuckets.has(e.id)) return;
+  const aabb = entityAabb(e);
+  const keys = computeBucketKeys(aabb.left, aabb.top, aabb.right, aabb.bottom);
+  for (const key of keys) {
+    let arr = grid.buckets.get(key);
+    if (!arr) {
+      arr = [];
+      grid.buckets.set(key, arr);
+    }
+    arr.push(e.id);
+  }
+  grid.entityBuckets.set(e.id, keys);
+  grid.empty = false;
+}
+
+// Remove an entity from every bucket it currently occupies, then drop its
+// reverse-index entry. Safe on an unknown id (no-op).
+export function removeEntityFromGrid(world: World, id: EntityId): void {
+  const grid = world.spatialGrid;
+  const keys = grid.entityBuckets.get(id);
+  if (!keys) return;
+  for (const key of keys) {
+    const arr = grid.buckets.get(key);
+    if (!arr) continue;
+    const idx = arr.indexOf(id);
+    if (idx !== -1) {
+      // swap-remove keeps the bucket array compact without re-shifting tail;
+      // ordering inside a bucket is irrelevant to broad-phase queries.
+      arr[idx] = arr[arr.length - 1];
+      arr.pop();
+    }
+    if (arr.length === 0) grid.buckets.delete(key);
+  }
+  grid.entityBuckets.delete(id);
+}
+
+// Update an entity's bucket membership after its position changed. If its
+// AABB still maps to the same bucket-key set we early-return (the common
+// case for sub-bucket moves — most ticks don't cross a 64px boundary).
+export function updateEntityInGrid(world: World, e: Entity): void {
+  const grid = world.spatialGrid;
+  const prev = grid.entityBuckets.get(e.id);
+  const aabb = entityAabb(e);
+  const next = computeBucketKeys(aabb.left, aabb.top, aabb.right, aabb.bottom);
+  if (prev && arraysEqual(prev, next)) return;
+  if (prev) removeEntityFromGrid(world, e.id);
+  // Don't re-call addEntityToGrid — its idempotency guard would early-return
+  // for an entity we just removed-from-but-still-tracked? We removed the
+  // reverse index above, so addEntityToGrid is safe to call now.
+  addEntityToGrid(world, e);
+}
+
 export function rebuildSpatialGrid(world: World): void {
   const grid = world.spatialGrid;
   clearSpatialGrid(grid);
   for (const e of world.entities.values()) {
     if (e.dead) continue;
-    const aabb = entityAabb(e);
-    insertIntoBuckets(grid, e.id, aabb.left, aabb.top, aabb.right, aabb.bottom);
+    addEntityToGrid(world, e);
   }
   grid.empty = world.entities.size === 0;
 }
 
 // Lazy entry-point for read-only queries (hasHostileInAttackRange) called many
-// times per tick from driveCommands. We can't afford a full rebuild per call,
-// so we trust the grid is fresh unless it's empty (never built / fresh clear).
-// Mutating systems (combatSystem, runCollisionSystem) rebuild unconditionally
-// on entry instead.
+// times per tick from driveCommands. Phase 54: insert/remove/update is now
+// incremental, so the empty flag only flips back to true via clearSpatialGrid
+// (resetWorld). If a fresh world has entities but an empty grid (createWorld
+// before first addEntity), bootstrap via rebuild to seed entityBuckets.
 export function ensureSpatialGrid(world: World): void {
   if (world.spatialGrid.empty && world.entities.size > 0) {
     rebuildSpatialGrid(world);
@@ -150,4 +216,3 @@ export function queryRadius(
     }
   }
 }
-

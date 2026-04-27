@@ -47,6 +47,10 @@ export interface Entity {
 
   // Units
   speed?: number;
+  // Phase 58 convoy: when set, movementSystem uses this instead of `speed`.
+  // Stamped by issueRightClick / issueAttackModeClick on group move/attackMove
+  // (≥2 formation members) to the slowest unit's speed; cleared otherwise.
+  groupSpeed?: number;
   radius?: number;
   command?: Command | null;
   path?: Vec2[] | null;
@@ -73,6 +77,12 @@ export interface Entity {
   healTimer?: number;
   // Recent-fire visual signal (ms remaining); drives attack-pose sprite swap and any flash effect.
   attackEffectMs?: number;
+
+  // Phase 56-A: in attackRange of a live target → don't move, fire instead.
+  // Replaces the old `path = null` halt mechanism; preserving the path lets
+  // the unit resume walking smoothly when target moves out of range, instead
+  // of waiting on shouldRepath (0.5s) to rebuild a path.
+  combatHold?: boolean;
 
   // Facing angle in radians, atan2(dy, dx) convention (east=0, south=+π/2, north=−π/2).
   // Set on units that visually rotate (worker, marine, tank). Buildings, enemyDummy, resources omit.

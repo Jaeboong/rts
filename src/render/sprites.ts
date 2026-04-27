@@ -147,7 +147,7 @@ export async function loadSprites(
   ) as Record<SpriteKey, SpriteBbox>;
   unifyVariantBboxes(bbox);
   const tinted = new Map<string, SpriteImage>();
-  return {
+  const atlas: SpriteAtlas = {
     base,
     bbox,
     tinted,
@@ -163,6 +163,12 @@ export async function loadSprites(
       return made;
     },
   };
+  // Pre-warm tint cache: first combat would otherwise miss ~30 (key,team) pairs and freeze.
+  for (const k of keys) {
+    atlas.getTinted(k, 'player');
+    atlas.getTinted(k, 'enemy');
+  }
+  return atlas;
 }
 
 // ---------------------------------------------------------------------------

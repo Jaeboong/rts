@@ -7,7 +7,7 @@ import {
   WORKER_CARRY_CAP,
 } from '../balance';
 import { spawnBuilding, spawnMineralNode, spawnUnit } from '../entities';
-import { cellToPx, createWorld, type World } from '../world';
+import { cellToPx, createWorld, removeEntity, type World } from '../world';
 import { gatherSystem } from './gather';
 import { movementSystem } from './movement';
 
@@ -232,7 +232,7 @@ describe('gather depot indirection', () => {
     // Mark depot dead and break the link the way cleanupDead would.
     dyingNode.depotId = null;
     dyingDepot.dead = true;
-    w.entities.delete(dyingDepot.id);
+    removeEntity(w, dyingDepot.id);
 
     gatherSystem(w, 1 / 20);
     // Fallback redirected to the nearest remaining gatherable node.
@@ -255,7 +255,7 @@ describe('gather depot indirection', () => {
 
     dyingNode.depotId = null;
     dyingDepot.dead = true;
-    w.entities.delete(dyingDepot.id);
+    removeEntity(w, dyingDepot.id);
 
     gatherSystem(w, 1 / 20);
     expect(worker.gatherSubState).toBeUndefined();
@@ -284,8 +284,8 @@ describe('gather cross-team theft block', () => {
   // Bug regression: a player worker that right-clicked an enemy-team supplyDepot
   // (or its underlying mineralNode) used to mine that node and deposit the ore
   // back to the player's CC, draining enemy resources for free. The init branch
-  // now requires depot.team === worker.team, and falls back to findNearestMineralNode
-  // (own-team only) when the click is rejected.
+  // now requires depot.team === worker.team, and falls back to findNearestMineralInRadius
+  // (own-team only, WORKER_AUTO_REPATH_RADIUS cap) when the click is rejected.
 
   it('enemy-team supplyDepot direct click → gather rejected (no waitForDepot, idle)', () => {
     const w = createWorld();
@@ -333,9 +333,9 @@ describe('gather cross-team theft block', () => {
     expect(worker.command).toBeNull();
   });
 
-  it('enemy-team depot click WITH own-team fallback → routes to own-team node', () => {
-    // Demonstrates the fallback path: enemy click rejected, then findNearestMineralNode
-    // picks the player-team node instead of clearing the command.
+  it('enemy-team depot click WITH own-team fallback (in radius) → routes to own-team node', () => {
+    // Demonstrates the fallback path: enemy click rejected, then findNearestMineralInRadius
+    // picks the player-team node within WORKER_AUTO_REPATH_RADIUS instead of clearing.
     const w = createWorld();
     spawnBuilding(w, 'commandCenter', 'player', 10, 10);
     const { depot: enemyDepot } = spawnNodeWithDepot(w, 35, 40, 1500, 'enemy');
@@ -347,6 +347,26 @@ describe('gather cross-team theft block', () => {
 
     expect(worker.gatherNodeId).toBe(ownNode.id);
     expect(worker.gatherSubState).toBe('toNode');
+  });
+
+  it('enemy-team depot click WITH own-team fallback OUTSIDE radius → idles (no cross-map walk)', () => {
+    // Init-branch fallback now bounded by WORKER_AUTO_REPATH_RADIUS — a far
+    // first-built depot must NOT be auto-picked when the user clicks an invalid
+    // target. Mirrors the auto-repath bound so workers don't chase distant ore.
+    const w = createWorld();
+    spawnBuilding(w, 'commandCenter', 'player', 10, 10);
+    const { depot: enemyDepot } = spawnNodeWithDepot(w, 35, 40, 1500, 'enemy');
+    // Own-team node placed outside the 8-cell radius.
+    const { node: farOwnNode } = spawnNodeWithDepot(w, 35 + WORKER_AUTO_REPATH_RADIUS + 5, 40, 1500, 'player');
+    const worker = spawnUnit(w, 'worker', 'player', cellToPx(35, 40));
+    worker.command = { type: 'gather', nodeId: enemyDepot.id };
+
+    gatherSystem(w, DT);
+
+    // Out-of-radius own node must NOT be auto-selected.
+    expect(worker.gatherNodeId).not.toBe(farOwnNode.id);
+    expect(worker.command).toBeNull();
+    expect(worker.gatherSubState).toBeUndefined();
   });
 
   it('regression: own-team depot click still gathers normally (no false positive)', () => {

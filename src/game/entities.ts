@@ -105,9 +105,8 @@ export function spawnMineralNode(
   world: World,
   cellX: number,
   cellY: number,
-  // SC standard: 1500/patch. With ~3 workers per patch, depletes in ~17 minutes
-  // → forces expansion timing instead of infinite single-base play.
-  remaining = 1500,
+  // 5× SC standard (1500). Longer single-base economy for the current playtest.
+  remaining = 7500,
 ): Entity {
   return addEntity(world, {
     kind: 'mineralNode',

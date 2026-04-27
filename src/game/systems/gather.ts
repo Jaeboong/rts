@@ -6,7 +6,7 @@ import {
   WORKER_CARRY_CAP,
 } from '../balance';
 import { requestPathAdjacent } from './movement';
-import type { World } from '../world';
+import { markDead, type World } from '../world';
 
 export function gatherSystem(world: World, dt: number): void {
   for (const e of world.entities.values()) {
@@ -32,7 +32,10 @@ export function gatherSystem(world: World, dt: number): void {
       // hold there until construction completes, then transition to toNode.
       // Cross-team safety: enemy-team depots are NEVER a valid gather route —
       // not for direct clicks, not for waitForDepot, not for fallbacks. The
-      // worker falls through to findNearestMineralNode (own team only) or idles.
+      // worker falls through to findNearestMineralInRadius (own team only,
+      // WORKER_AUTO_REPATH_RADIUS cap) or idles. The cap prevents auto-routing
+      // a worker across the map to a distant first-built depot when nothing
+      // valid sits within reasonable economic range.
       const target = world.entities.get(e.command.nodeId);
       let resolvedNodeId: number | null = null;
       let pendingDepotId: number | null = null;
@@ -70,9 +73,11 @@ export function gatherSystem(world: World, dt: number): void {
         continue;
       }
       if (resolvedNodeId === null) {
-        // Fallback: scan for any own-team depot-claimed node
-        // (covers depleted-target case and enemy-depot rejection).
-        const newNode = findNearestMineralNode(world, e);
+        // Fallback: scan for any own-team depot-claimed node within the
+        // auto-repath radius. Covers depleted target + enemy-depot rejection.
+        // Bounded so a worker doesn't walk across the map to the first-built
+        // depot when nothing valid sits nearby.
+        const newNode = findNearestMineralInRadius(world, e);
         if (!newNode) {
           e.command = null;
           continue;
@@ -83,7 +88,7 @@ export function gatherSystem(world: World, dt: number): void {
       e.gatherHomeId = findNearestCC(world, e);
       const node = world.entities.get(resolvedNodeId);
       if (!node || (node.remaining ?? 0) <= 0) {
-        const newNode = findNearestMineralNode(world, e);
+        const newNode = findNearestMineralInRadius(world, e);
         if (!newNode) {
           e.command = null;
           continue;
@@ -108,7 +113,7 @@ export function gatherSystem(world: World, dt: number): void {
     // double-handling.
     if (e.gatherSubState !== 'waitForDepot' && !hasValidDepotChain(world, e)) {
       const carrying = e.carrying ?? 0;
-      const alt = findNearestMineralNode(world, e);
+      const alt = findNearestMineralInRadius(world, e);
       if (carrying > 0) {
         // Don't disturb an in-flight toDepot/mining/depositing walk: just
         // repoint the post-deposit target. If alt is null, the next
@@ -188,7 +193,7 @@ export function gatherSystem(world: World, dt: number): void {
           // removeEntity would clearOccupancy and zero the depot's footprint cells.
           // The depot is meaningless without ore and stays standing as visual debris.
           if ((node.remaining ?? 0) <= 0 && (node.depotId === null || node.depotId === undefined)) {
-            node.dead = true;
+            markDead(world, node.id);
           }
           walkToHome(world, e);
         }
@@ -326,25 +331,6 @@ function findNearestMineralInRadius(world: World, w: Entity): Entity | null {
     const dy = e.pos.y - w.pos.y;
     const d2 = dx * dx + dy * dy;
     if (d2 > maxD2) continue;
-    if (d2 < bestD2) {
-      best = e;
-      bestD2 = d2;
-    }
-  }
-  return best;
-}
-
-// Unbounded fallback for the initial-setup branch (user clicked an already-dead
-// or enemy-team-depot node). Only nodes whose depot is fully built and on the
-// worker's team count.
-function findNearestMineralNode(world: World, w: Entity): Entity | null {
-  let best: Entity | null = null;
-  let bestD2 = Infinity;
-  for (const e of world.entities.values()) {
-    if (!isGatherableNode(world, e, w.team)) continue;
-    const dx = e.pos.x - w.pos.x;
-    const dy = e.pos.y - w.pos.y;
-    const d2 = dx * dx + dy * dy;
     if (d2 < bestD2) {
       best = e;
       bestD2 = d2;

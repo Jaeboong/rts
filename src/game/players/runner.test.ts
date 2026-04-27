@@ -151,4 +151,66 @@ describe('runPlayers', () => {
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
   });
+
+  it('viewIntervalTicks=5 player only ticks on tick 0, 5, 10', () => {
+    const w = createWorld();
+    let calls = 0;
+    const player: Player = {
+      team: 'player',
+      viewIntervalTicks: 5,
+      tick: () => { calls++; return []; },
+    };
+    for (let t = 0; t < 11; t++) {
+      runPlayers(w, [player], 1 / 20, t);
+    }
+    expect(calls).toBe(3); // ticks 0, 5, 10
+  });
+
+  it('default (no viewIntervalTicks) ticks every frame', () => {
+    const w = createWorld();
+    let calls = 0;
+    const player: Player = {
+      team: 'player',
+      tick: () => { calls++; return []; },
+    };
+    for (let t = 0; t < 7; t++) {
+      runPlayers(w, [player], 1 / 20, t);
+    }
+    expect(calls).toBe(7);
+  });
+
+  it('HumanPlayer (viewIntervalTicks=Infinity) is skipped on every tick', () => {
+    const w = createWorld();
+    const human = new HumanPlayer('player');
+    let buildViewSeen = 0;
+    // Wrap tick to count invocations; HumanPlayer.tick is currently a no-op.
+    const wrapped: Player = {
+      team: human.team,
+      viewIntervalTicks: human.viewIntervalTicks,
+      tick: (v, dt) => { buildViewSeen++; return human.tick(v, dt); },
+    };
+    for (let t = 0; t < 10; t++) {
+      runPlayers(w, [wrapped], 1 / 20, t);
+    }
+    expect(buildViewSeen).toBe(0);
+  });
+
+  it('runs every registered player at tick 0 even if intervals differ', () => {
+    const w = createWorld();
+    let aRan = 0;
+    let bRan = 0;
+    const a: Player = {
+      team: 'player',
+      viewIntervalTicks: 1,
+      tick: () => { aRan++; return []; },
+    };
+    const b: Player = {
+      team: 'enemy',
+      viewIntervalTicks: 5,
+      tick: () => { bRan++; return []; },
+    };
+    runPlayers(w, [a, b], 1 / 20, 0);
+    expect(aRan).toBe(1);
+    expect(bRan).toBe(1);
+  });
 });

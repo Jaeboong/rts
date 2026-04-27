@@ -55,3 +55,28 @@ describe('movement facing', () => {
     expect(u.facing).toBeCloseTo(Math.PI / 4, 9);
   });
 });
+
+describe('Phase 58 groupSpeed override', () => {
+  it('groupSpeed=50 overrides native speed=70 → moves 2.5px in one tick at dt=1/20', () => {
+    const w = createWorld();
+    const u = spawnUnit(w, 'marine', 'player', cellToPx(10, 10));
+    expect(u.speed).toBe(70);
+    u.groupSpeed = 50;
+    const startX = u.pos.x;
+    // Path is far enough east that one tick won't reach it (distance >> 2.5px).
+    u.path = [{ x: u.pos.x + 100, y: u.pos.y }];
+    movementSystem(w, DT);
+    expect(u.pos.x - startX).toBeCloseTo(2.5, 5);
+  });
+
+  it('groupSpeed=undefined → falls back to native speed=70 (moves 3.5px)', () => {
+    const w = createWorld();
+    const u = spawnUnit(w, 'marine', 'player', cellToPx(10, 10));
+    expect(u.speed).toBe(70);
+    expect(u.groupSpeed).toBeUndefined();
+    const startX = u.pos.x;
+    u.path = [{ x: u.pos.x + 100, y: u.pos.y }];
+    movementSystem(w, DT);
+    expect(u.pos.x - startX).toBeCloseTo(3.5, 5);
+  });
+});

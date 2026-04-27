@@ -5,12 +5,15 @@ import { westernFrontPreset } from '../game/map/presets/western-front';
 import type { MapPreset, SpawnSpec, TileKind } from '../game/map/types';
 
 export const DEFAULT_TILE: TileKind = 'grass-1';
-export const DEFAULT_MINERAL_REMAINING = 1500;
+export const DEFAULT_MINERAL_REMAINING = 7500;
 
 export type EditorTool = 'paint' | 'place' | 'erase';
-export type PlaceableEntityKind = 'mineralNode' | 'gasGeyser' | 'commandCenter' | 'supplyDepot';
 export type EditorEntityKind = EntityKind;
 export type PresetId = 'western-front' | 'expansion-front';
+export type BrushSize = 1 | 2;
+// Team that the user can pick in the palette. 'neutral' is derived per-kind
+// (mineral/gas/enemyDummy) and never user-selectable.
+export type PlaceableTeam = 'player' | 'enemy';
 
 export interface EditorEntity {
   kind: EditorEntityKind;
@@ -21,8 +24,7 @@ export interface EditorEntity {
 }
 
 export interface SelectedEntity {
-  kind: PlaceableEntityKind;
-  team?: Team;
+  kind: EditorEntityKind;
 }
 
 export interface HoverCell {
@@ -35,6 +37,8 @@ export interface EditorState {
   tool: EditorTool;
   selectedTile: TileKind;
   selectedEntity: SelectedEntity;
+  selectedTeam: PlaceableTeam;
+  brushSize: BrushSize;
   camera: Camera;
   tiles: TileKind[];
   entities: EditorEntity[];
@@ -45,11 +49,6 @@ export interface TilePaletteItem {
   label: string;
   kind: TileKind;
   swatch: string;
-}
-
-export interface EntityPaletteItem {
-  label: string;
-  entity: SelectedEntity;
 }
 
 export interface PresetOption {
@@ -71,18 +70,38 @@ export const TILE_PALETTE: readonly TilePaletteItem[] = [
   { label: 'road-dirt', kind: 'dirt-1', swatch: '#7a5e3a' },
 ];
 
-export const ENTITY_PALETTE: readonly EntityPaletteItem[] = [
-  { label: 'mineralNode', entity: { kind: 'mineralNode' } },
-  { label: 'gasGeyser', entity: { kind: 'gasGeyser' } },
-  { label: 'CC (player)', entity: { kind: 'commandCenter', team: 'player' } },
-  { label: 'CC (enemy)', entity: { kind: 'commandCenter', team: 'enemy' } },
-  { label: 'supplyDepot', entity: { kind: 'supplyDepot', team: 'player' } },
+// Three groups for palette section rendering. enemyDummy is grouped with
+// neutrals because it always spawns as the 'enemy' team regardless of the
+// palette toggle (see effectiveTeamForKind).
+export const UNIT_KINDS: readonly EditorEntityKind[] = [
+  'worker',
+  'marine',
+  'tank',
+  'tank-light',
+  'medic',
 ];
+export const BUILDING_KINDS: readonly EditorEntityKind[] = [
+  'commandCenter',
+  'barracks',
+  'factory',
+  'turret',
+  'refinery',
+  'supplyDepot',
+];
+export const NEUTRAL_KINDS: readonly EditorEntityKind[] = [
+  'mineralNode',
+  'gasGeyser',
+  'enemyDummy',
+];
+
+export const PLACEABLE_TEAMS: readonly PlaceableTeam[] = ['player', 'enemy'];
 
 export const PRESET_OPTIONS: readonly PresetOption[] = [
   { id: 'western-front', label: 'western-front' },
   { id: 'expansion-front', label: 'expansion-front' },
 ];
+
+export const BRUSH_SIZES: readonly BrushSize[] = [1, 2];
 
 export const EDITOR_ENTITY_KINDS: readonly EditorEntityKind[] = [
   'worker',
@@ -113,6 +132,8 @@ export function createEditorState(): EditorState {
     tool: 'paint',
     selectedTile: DEFAULT_TILE,
     selectedEntity: { kind: 'mineralNode' },
+    selectedTeam: 'player',
+    brushSize: 1,
     camera: createCamera(),
     tiles: createBlankTiles(),
     entities: [],
@@ -125,6 +146,8 @@ export function resetEditorState(state: EditorState): void {
   state.tool = 'paint';
   state.selectedTile = DEFAULT_TILE;
   state.selectedEntity = { kind: 'mineralNode' };
+  state.selectedTeam = 'player';
+  state.brushSize = 1;
   state.tiles = createBlankTiles();
   state.entities = [];
   state.hoverCell = null;
@@ -151,15 +174,57 @@ export function paintTile(
   return true;
 }
 
+// Brush painter — anchors a brushSize × brushSize block at (cellX, cellY) as
+// the top-left and delegates each cell to paintTile (out-of-bounds cells are
+// silently skipped). Returns true if at least one cell was written.
+export function paintBrush(
+  state: EditorState,
+  cellX: number,
+  cellY: number,
+  tile: TileKind = state.selectedTile,
+): boolean {
+  const size = state.brushSize;
+  let painted = false;
+  for (let dy = 0; dy < size; dy++) {
+    for (let dx = 0; dx < size; dx++) {
+      if (paintTile(state, cellX + dx, cellY + dy, tile)) painted = true;
+    }
+  }
+  return painted;
+}
+
 export function placeSelectedEntity(
   state: EditorState,
   cellX: number,
   cellY: number,
 ): EditorEntity | null {
   if (!isInBounds(cellX, cellY)) return null;
-  const entity = createEntityFromSelection(state.selectedEntity, cellX, cellY);
+  const entity = createEntityFromSelection(
+    state.selectedEntity,
+    state.selectedTeam,
+    cellX,
+    cellY,
+  );
   state.entities.push(entity);
   return entity;
+}
+
+// Resolves the team that should be written into a placed entity, given the
+// kind and the user's currently-selected team. Resources stay neutral
+// (no team field); enemyDummy is forced to 'enemy' to match runtime spawn.
+export function effectiveTeamForKind(
+  kind: EditorEntityKind,
+  selectedTeam: PlaceableTeam,
+): Team | undefined {
+  switch (kind) {
+    case 'mineralNode':
+    case 'gasGeyser':
+      return undefined;
+    case 'enemyDummy':
+      return 'enemy';
+    default:
+      return selectedTeam;
+  }
 }
 
 export function eraseAtCell(
@@ -177,8 +242,8 @@ export function eraseAtCell(
   return 'tile';
 }
 
-export function setSelectedEntity(state: EditorState, entity: SelectedEntity): void {
-  state.selectedEntity = { ...entity };
+export function setSelectedEntity(state: EditorState, kind: EditorEntityKind): void {
+  state.selectedEntity = { kind };
 }
 
 export function loadPresetIntoState(
@@ -213,11 +278,13 @@ export function entityContainsCell(entity: EditorEntity, cellX: number, cellY: n
 
 function createEntityFromSelection(
   selected: SelectedEntity,
+  selectedTeam: PlaceableTeam,
   cellX: number,
   cellY: number,
 ): EditorEntity {
   const entity: EditorEntity = { kind: selected.kind, cellX, cellY };
-  if (selected.team) entity.team = selected.team;
+  const team = effectiveTeamForKind(selected.kind, selectedTeam);
+  if (team !== undefined) entity.team = team;
   if (selected.kind === 'mineralNode') entity.remaining = DEFAULT_MINERAL_REMAINING;
   return entity;
 }

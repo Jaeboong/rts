@@ -1,3 +1,4 @@
+import type { PhaseMode } from './build-order-tracker';
 import type { GameView, ViewEntity } from './types';
 
 /**
@@ -86,6 +87,12 @@ export interface VisibleEnemySummary {
   readonly workers: number;
   readonly marines: number;
   readonly tanks: number;
+  /**
+   * Phase 55 — surfaced separately for prompt formatting so the model can
+   * see CCs called out by name. Still counted in `buildings` (CC kind is in
+   * BUILDING_KINDS); `total` does NOT add this on top to avoid double counting.
+   */
+  readonly commandCenters: number;
   readonly buildings: number;
   readonly other: number;
   readonly total: number;
@@ -269,46 +276,18 @@ function countArmy(entities: readonly ViewEntity[]): ArmyCounts {
 }
 
 function countBuildings(entities: readonly ViewEntity[]): BuildingCounts {
-  let commandCenters = 0;
-  let supplyDepots = 0;
-  let barracks = 0;
-  let factories = 0;
-  let turrets = 0;
-  let refineries = 0;
-  let underConstruction = 0;
+  const c = { commandCenters: 0, supplyDepots: 0, barracks: 0, factories: 0, turrets: 0, refineries: 0, underConstruction: 0 };
   for (const e of entities) {
     if (!BUILDING_KINDS.has(e.kind)) continue;
-    if (e.underConstruction) underConstruction++;
-    switch (e.kind) {
-      case 'commandCenter':
-        commandCenters++;
-        break;
-      case 'supplyDepot':
-        supplyDepots++;
-        break;
-      case 'barracks':
-        barracks++;
-        break;
-      case 'factory':
-        factories++;
-        break;
-      case 'turret':
-        turrets++;
-        break;
-      case 'refinery':
-        refineries++;
-        break;
-    }
+    if (e.underConstruction) c.underConstruction++;
+    if (e.kind === 'commandCenter') c.commandCenters++;
+    else if (e.kind === 'supplyDepot') c.supplyDepots++;
+    else if (e.kind === 'barracks') c.barracks++;
+    else if (e.kind === 'factory') c.factories++;
+    else if (e.kind === 'turret') c.turrets++;
+    else if (e.kind === 'refinery') c.refineries++;
   }
-  return {
-    commandCenters,
-    supplyDepots,
-    barracks,
-    factories,
-    turrets,
-    refineries,
-    underConstruction,
-  };
+  return c;
 }
 
 function summarizeThreats(view: GameView): ThreatSummary {
@@ -336,19 +315,26 @@ function summarizeVisibleEnemies(
   let workers = 0;
   let marines = 0;
   let tanks = 0;
+  let commandCenters = 0;
   let buildings = 0;
   let other = 0;
   for (const e of enemies) {
     if (e.kind === 'worker') workers++;
     else if (e.kind === 'marine') marines++;
     else if (e.kind === 'tank' || e.kind === 'tank-light') tanks++;
-    else if (BUILDING_KINDS.has(e.kind)) buildings++;
-    else other++;
+    else if (BUILDING_KINDS.has(e.kind)) {
+      // CC is a building kind — count it in BOTH buckets so existing consumers
+      // (formatVisibleEnemies, threat math) keep their building totals while
+      // the CC seg can be surfaced explicitly.
+      buildings++;
+      if (e.kind === 'commandCenter') commandCenters++;
+    } else other++;
   }
   return {
     workers,
     marines,
     tanks,
+    commandCenters,
     buildings,
     other,
     total: workers + marines + tanks + buildings + other,
@@ -376,7 +362,10 @@ function centroid(
  * The format is intentionally compact (one bullet per concept) so a small
  * model can scan it without losing place. Excludes empty zero-rows.
  */
-export function formatStateSummary(s: StateSummary): string {
+export function formatStateSummary(
+  s: StateSummary,
+  mode: PhaseMode = 'directive',
+): string {
   const lines: string[] = [];
   lines.push(`team: ${s.team}`);
   lines.push(formatWorkers(s.workers));
@@ -390,54 +379,68 @@ export function formatStateSummary(s: StateSummary): string {
   // "defend now" / "deploy now" before being told to spend on workers — the
   // spend directive should be answered with army production when behind.
   // Suppressed entirely when posture is 'safe' to avoid prompt noise.
-  const postureLine = formatDefensivePosture(s);
+  const postureLine = formatDefensivePosture(s, mode);
   if (postureLine !== null) lines.push(postureLine);
-  const idleArmyLine = formatIdleArmy(s);
+  const idleArmyLine = formatIdleArmy(s, mode);
   if (idleArmyLine !== null) lines.push(idleArmyLine);
   // Phase 43: appended last so the model sees the spend directive after
   // reading the rest of the picture. Aggressive tone is intentional — the
   // model otherwise hoards minerals while leaving barracks idle.
-  for (const line of formatHoarding(s)) lines.push(line);
+  for (const line of formatHoarding(s, mode)) lines.push(line);
   return lines.join('\n');
 }
 
-function formatIdleArmy(s: StateSummary): string | null {
+function formatIdleArmy(s: StateSummary, mode: PhaseMode): string | null {
   if (s.idleArmyCount < IDLE_ARMY_DEPLOY_THRESHOLD) return null;
+  if (mode === 'autonomous') return `army_idle: ${s.idleArmyCount}`;
   return `army_idle: ${s.idleArmyCount} (deploy them — see Spend Rules §A1)`;
 }
 
-function formatDefensivePosture(s: StateSummary): string | null {
-  switch (s.defensivePosture) {
-    case 'safe':
-      return null;
-    case 'parity':
-      return `defensive_posture: parity (you have ${s.army.total} armed vs ${s.enemyArmySize} enemy armed visible — hold production momentum)`;
-    case 'behind':
-      return `defensive_posture: BEHIND (you have ${s.army.total} armed vs ${s.enemyArmySize} enemy armed visible — max produce, see Spend Rules §A2)`;
-    case 'critical':
-      return `defensive_posture: CRITICAL (enemy combat unit within ${CRITICAL_CC_CELLS} cells of CC — defend now, queue marines/tanks on every barracks/factory, see Spend Rules §A2)`;
+function formatDefensivePosture(
+  s: StateSummary,
+  mode: PhaseMode,
+): string | null {
+  if (s.defensivePosture === 'safe') return null;
+  const own = s.army.total;
+  const enemy = s.enemyArmySize;
+  if (mode === 'autonomous') {
+    if (s.defensivePosture === 'critical') {
+      return `defensive_posture: critical (enemy combat unit within ${CRITICAL_CC_CELLS} cells of CC; you ${own} vs enemy ${enemy})`;
+    }
+    return `defensive_posture: ${s.defensivePosture} (you ${own} vs enemy ${enemy})`;
   }
+  if (s.defensivePosture === 'parity') {
+    return `defensive_posture: parity (you have ${own} armed vs ${enemy} enemy armed visible — hold production momentum)`;
+  }
+  if (s.defensivePosture === 'behind') {
+    return `defensive_posture: BEHIND (you have ${own} armed vs ${enemy} enemy armed visible — max produce, see Spend Rules §A2)`;
+  }
+  return `defensive_posture: CRITICAL (enemy combat unit within ${CRITICAL_CC_CELLS} cells of CC — defend now, queue marines/tanks on every barracks/factory, see Spend Rules §A2)`;
 }
 
-function formatHoarding(s: StateSummary): readonly string[] {
+function formatHoarding(
+  s: StateSummary,
+  mode: PhaseMode,
+): readonly string[] {
   const out: string[] = [];
-  if (s.hoarding.minerals === 'critical') {
-    out.push(
-      `⚠️ MINERALS HOARDED CRITICAL (${s.minerals}) — fire MULTIPLE produce/build commands this call: workers, marines, barracks, refinery`,
-    );
-  } else if (s.hoarding.minerals === 'warn') {
-    out.push(
-      `⚠️ MINERALS HOARDED (${s.minerals}) — spend NOW: queue marines, build barracks/refinery`,
-    );
+  const m = s.hoarding.minerals;
+  const g = s.hoarding.gas;
+  if (mode === 'autonomous') {
+    if (m === 'critical') out.push(`⚠️ minerals unspent: ${s.minerals} (significant)`);
+    else if (m === 'warn') out.push(`⚠️ minerals unspent: ${s.minerals}`);
+    if (g === 'critical') out.push(`⚠️ gas unspent: ${s.gas} (significant)`);
+    else if (g === 'warn') out.push(`⚠️ gas unspent: ${s.gas}`);
+    return out;
   }
-  if (s.hoarding.gas === 'critical') {
-    out.push(
-      `⚠️ GAS HOARDED CRITICAL (${s.gas}) — produce tank/medic NOW; gas hoarding is as bad as mineral hoarding`,
-    );
-  } else if (s.hoarding.gas === 'warn') {
-    out.push(
-      `⚠️ GAS HOARDED (${s.gas}) — produce tank/medic from factory/barracks`,
-    );
+  if (m === 'critical') {
+    out.push(`⚠️ MINERALS HOARDED CRITICAL (${s.minerals}) — fire MULTIPLE produce/build commands this call: workers, marines, barracks, refinery`);
+  } else if (m === 'warn') {
+    out.push(`⚠️ MINERALS HOARDED (${s.minerals}) — spend NOW: queue marines, build barracks/refinery`);
+  }
+  if (g === 'critical') {
+    out.push(`⚠️ GAS HOARDED CRITICAL (${s.gas}) — produce tank/medic NOW; gas hoarding is as bad as mineral hoarding`);
+  } else if (g === 'warn') {
+    out.push(`⚠️ GAS HOARDED (${s.gas}) — produce tank/medic from factory/barracks`);
   }
   return out;
 }
@@ -486,7 +489,11 @@ function formatVisibleEnemies(v: VisibleEnemySummary): string {
   if (v.workers > 0) segs.push(`${v.workers} worker`);
   if (v.marines > 0) segs.push(`${v.marines} marine`);
   if (v.tanks > 0) segs.push(`${v.tanks} tank`);
-  if (v.buildings > 0) segs.push(`${v.buildings} building`);
+  if (v.commandCenters > 0) segs.push(`${v.commandCenters} commandCenter`);
+  // CC is already in buildings — render the remainder so the model doesn't
+  // see "1 commandCenter, 1 building" when the CC is the only building.
+  const otherBuildings = v.buildings - v.commandCenters;
+  if (otherBuildings > 0) segs.push(`${otherBuildings} building`);
   if (v.other > 0) segs.push(`${v.other} other`);
   return `visible enemies: ${segs.join(', ')}`;
 }

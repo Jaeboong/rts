@@ -329,3 +329,83 @@ describe('OpenClawPlayer — inspector accessors', () => {
     expect(p.lastBuildPhase()).not.toBeNull();
   });
 });
+
+describe('OpenClawPlayer — Phase 55 autonomous prompt inspection', () => {
+  function getPrompt(calls: FetchCall[]): string {
+    expect(calls).toHaveLength(1);
+    const body = JSON.parse(calls[0].init?.body as string) as {
+      messages: ReadonlyArray<{ content: string }>;
+    };
+    return body.messages[0].content;
+  }
+
+  it('autonomous mode strips imperative directives from the prompt', () => {
+    const mock = makeMockFetch(async () => chatJson('[]'));
+    const p = new OpenClawPlayer('enemy', {
+      intervalMs: 0,
+      fetchFn: mock.fn,
+      nowFn: () => 0,
+    });
+    // Set up an attack-eligible scene so directive mode would emit "press the
+    // attack THIS call" — autonomous must reach the strategic fallback. Note:
+    // we deliberately drop a ready barracks so step-4 doesn't keep autonomous
+    // pinned at army-build (advisor warning).
+    const view = makeView({
+      resources: { minerals: 50, gas: 0 },
+      myEntities: [
+        { id: 1, kind: 'commandCenter', team: 'enemy', pos: { x: 0, y: 0 }, hp: 1000, maxHp: 1000 },
+        ...Array.from({ length: 8 }, (_, i) => ({
+          id: 10 + i,
+          kind: 'worker' as const,
+          team: 'enemy' as const,
+          pos: { x: 0, y: 0 },
+          hp: 40,
+          maxHp: 40,
+          commandType: 'gather' as const,
+        })),
+        ...Array.from({ length: 10 }, (_, i) => ({
+          id: 100 + i,
+          kind: 'marine' as const,
+          team: 'enemy' as const,
+          pos: { x: 0, y: 0 },
+          hp: 60,
+          maxHp: 60,
+        })),
+      ],
+      visibleEnemies: [
+        { id: 999, kind: 'commandCenter', team: 'player', pos: { x: 16 * 100, y: 0 }, hp: 1000, maxHp: 1000 },
+      ],
+    });
+    p.tick(view, 1 / 20);
+    const prompt = getPrompt(mock.calls);
+    // imperative phrases (directive-only) must be absent
+    expect(prompt).not.toContain('press the attack');
+    expect(prompt).not.toContain('THIS call');
+    expect(prompt).not.toContain('deploy them');
+    expect(prompt).not.toContain('fire MULTIPLE');
+    expect(prompt).not.toContain('spend NOW');
+    expect(prompt).not.toContain('see Spend Rules');
+    expect(prompt).not.toContain('DEFEND:');
+    expect(prompt).not.toContain('queue marines on EVERY');
+    // autonomous fallback goal must be present
+    expect(prompt).toContain('Destroy all enemy units and structures');
+  });
+
+  it('autonomous prompt surfaces "commandCenter" segment when an enemy CC is visible', () => {
+    const mock = makeMockFetch(async () => chatJson('[]'));
+    const p = new OpenClawPlayer('enemy', {
+      intervalMs: 0,
+      fetchFn: mock.fn,
+      nowFn: () => 0,
+    });
+    const view = makeView({
+      visibleEnemies: [
+        { id: 999, kind: 'commandCenter', team: 'player', pos: { x: 16 * 50, y: 0 }, hp: 1000, maxHp: 1000 },
+        { id: 998, kind: 'marine', team: 'player', pos: { x: 16 * 50, y: 0 }, hp: 60, maxHp: 60 },
+      ],
+    });
+    p.tick(view, 1 / 20);
+    const prompt = getPrompt(mock.calls);
+    expect(prompt).toContain('commandCenter');
+  });
+});

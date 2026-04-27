@@ -46,7 +46,9 @@ export interface Game {
 export const TICK_HZ = 20;
 export const TICK_MS = 1000 / TICK_HZ;
 export const TICK_DT = 1 / TICK_HZ;
-const MAX_CATCHUP_MS = 250;
+// Phase 54: lowered from 250→100. Catchup higher than ~2 ticks compounds spike
+// frames during heavy combat — sim drift is preferable to multi-tick stutter.
+const MAX_CATCHUP_MS = 100;
 
 export function createGame(
   canvas: HTMLCanvasElement,
@@ -122,7 +124,8 @@ export function startGame(game: Game): void {
       for (let t = 0; t < advance.ticks; t++) {
         // Players run BEFORE onTick (which runs the simulation systems) so any
         // command they emit takes effect on the same tick — no one-tick lag.
-        runPlayers(game.world, game.players, TICK_DT);
+        // Phase 54: pass tickCount so runner can throttle per-player buildView.
+        runPlayers(game.world, game.players, TICK_DT, game.world.tickCount);
         if (game.onTick) game.onTick(game);
         game.world.tickCount++;
       }

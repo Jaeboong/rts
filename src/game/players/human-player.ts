@@ -12,6 +12,10 @@ import type { AICommand, GameView, Player } from './types';
  */
 export class HumanPlayer implements Player {
   readonly team: Team;
+  // Human commands flow through input.ts → commands.ts; tick() is a no-op here.
+  // Skip buildView entirely — building it for a no-op tick is pure waste on a
+  // dense map. Infinity (gated by Number.isFinite in runner.ts) means "never run".
+  readonly viewIntervalTicks = Number.POSITIVE_INFINITY;
 
   constructor(team: Team) {
     this.team = team;

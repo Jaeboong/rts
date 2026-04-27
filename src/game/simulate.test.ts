@@ -7,7 +7,7 @@ import {
   spawnUnit,
 } from './entities';
 import { runTick } from './simulate';
-import { cellIndex, cellToPx, createWorld } from './world';
+import { cellIndex, cellToPx, createWorld, markDead } from './world';
 import { TICK_DT } from './loop';
 import type { Game } from './loop';
 import { combatSystem } from './systems/combat';
@@ -42,7 +42,9 @@ describe('driveCommands attackMove engagement', () => {
     for (let i = 0; i < 20; i++) runTick(game);
 
     expect(m.pos.x).toBe(startX);
-    expect(m.path).toBeNull();
+    // Phase 56-A: combatHold pins the unit while in fire range. Path stays null
+    // here only because driveCommands' hhir-break short-circuits before requesting one.
+    expect(m.combatHold).toBe(true);
   });
 
   it('marine with no hostile in range walks toward attackMove target normally', () => {
@@ -65,6 +67,55 @@ describe('driveCommands attackMove engagement', () => {
     for (let i = 0; i < 5; i++) combatSystem(w, TICK_DT);
     expect(e.hp).toBeLessThan(startHp);
   });
+
+  it('Phase 56-A: attackMove with hostile-in-range preserves a pre-built path', () => {
+    const w = createWorld();
+    const m = spawnUnit(w, 'marine', 'player', cellToPx(10, 10));
+    // 8 cells apart — well inside attackRange.
+    spawnUnit(w, 'enemyDummy', 'enemy', cellToPx(18, 10));
+    m.command = { type: 'attackMove', target: cellToPx(50, 10) };
+    // Simulate a path already in flight (e.g. marine had been walking before encountering enemy).
+    const stubPath = [cellToPx(50, 10)];
+    m.path = stubPath;
+    m.pathTargetCell = { x: 50, y: 10 };
+
+    runTick(makeGame(w));
+
+    // driveCommands no longer nulls path on hhir hit.
+    expect(m.path).toBe(stubPath);
+    expect(m.combatHold).toBe(true);
+  });
+
+  it('Phase 56-C: attackMove + attackTargetId set → driveCommands skips re-request to cmd.target', () => {
+    // Setup: marine in attackMove with a chase target that's out of attackRange
+    // (so hhir=false, the hhir-break branch doesn't fire) but attackTargetId is
+    // already set (combat assigned it on a previous tick). driveCommands should
+    // bail BEFORE calling requestPath toward cmd.target — combat will manage the
+    // chase path instead. Without the new guard, a fresh A* call to cmd.target
+    // would override the chase intent each tick.
+    const w = createWorld();
+    const m = spawnUnit(w, 'marine', 'player', cellToPx(10, 10));
+    // 12 cells away → outside attackRange (10), inside sightRange (15).
+    const enemy = spawnUnit(w, 'enemyDummy', 'enemy', cellToPx(22, 10));
+    m.command = { type: 'attackMove', target: cellToPx(50, 10) };
+    // path/pathTargetCell start undefined from spawn.
+    m.attackTargetId = enemy.id;
+
+    // Run driveCommands (via runTick — it runs before combat in the order).
+    // After runTick, combat will have requested its own chase path; we want to
+    // assert that the path's pathTargetCell aims at the chase target's cell,
+    // NOT at cmd.target's cell. If driveCommands had won the race, pathTargetCell
+    // would be (50,10) instead of (22,10).
+    runTick(makeGame(w));
+
+    expect(m.path).not.toBeNull();
+    // pathTargetCell points at the enemy (chase target), not at attackMove's
+    // cmd.target — combat owns the path under engagement.
+    const aim = m.pathTargetCell;
+    if (!aim) throw new Error('expected pathTargetCell after runTick');
+    expect(aim.x).toBe(22);
+    expect(aim.y).toBe(10);
+  });
 });
 
 describe('cleanupDead releases stamped resources', () => {
@@ -75,8 +126,11 @@ describe('cleanupDead releases stamped resources', () => {
     node.depotId = depot.id;
     depot.mineralNodeId = node.id;
 
-    // Kill the depot.
+    // Kill the depot. Phase 54: cleanupDead drains the deathQueue so a test
+    // that wants the entity gone must enqueue via markDead (the same path
+    // production code uses on a kill-shot).
     depot.hp = 0;
+    markDead(w, depot.id);
 
     runTick(makeGame(w));
 
@@ -97,6 +151,7 @@ describe('cleanupDead releases stamped resources', () => {
     refinery.geyserId = geyser.id;
 
     refinery.hp = 0;
+    markDead(w, refinery.id);
 
     runTick(makeGame(w));
 
@@ -116,6 +171,7 @@ describe('cleanupDead releases stamped resources', () => {
     const brk = spawnBuilding(w, 'barracks', 'player', 70, 70);
 
     brk.hp = 0;
+    markDead(w, brk.id);
 
     runTick(makeGame(w));
 

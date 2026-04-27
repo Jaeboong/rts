@@ -1,4 +1,4 @@
-import { CELL, type BuildingKind, type Command, type Entity, type UnitKind, type Vec2 } from '../types';
+import { CELL, type BuildingKind, type Command, type Entity, type EntityId, type UnitKind, type Vec2 } from '../types';
 import type { UIAction } from '../render/ui';
 import {
   BUILDING_DEFS,
@@ -6,8 +6,10 @@ import {
   UNIT_PRODUCTION,
   type ProductionDef,
 } from './balance';
+import { minSpeed } from './convoy';
 import { displaceUnitsFromFootprint } from './displacement';
 import { spawnBuilding } from './entities';
+import { assignFormationSlots } from './formation';
 import type { Game } from './loop';
 import {
   canPlaceRefinery,
@@ -16,6 +18,7 @@ import {
   unclaimedMineralNodeAt,
 } from './placement';
 import { pickEntityAt } from './selection';
+import { clearRepathTimer } from './systems/movement';
 import { cellToPx, inBounds, isCellBlocked, pxToCell, type World } from './world';
 
 // Re-export for downstream consumers (renderer, tests) that imported these from './commands'.
@@ -35,22 +38,42 @@ export function issueRightClick(
 ): void {
   const { world } = game;
   const target = pickEntityAt(world, wx, wy);
+  const clampedClick = clampMoveTargetToWalkable(world, { x: wx, y: wy });
 
+  // Pass 1: per-unit command resolution. Cache results so we don't re-run
+  // chooseUnitCommand twice. Buildings get rally-point handling inline since
+  // formation only applies to units.
+  const unitCommands: Array<{ unit: Entity; cmd: Command }> = [];
   for (const id of world.selection) {
     const e = world.entities.get(id);
     if (!e || e.team !== 'player') continue;
-
     if (isUnit(e)) {
       const cmd = chooseUnitCommand(world, e, target, wx, wy, shift);
-      e.command = cmd;
-      e.path = null;
-      e.attackTargetId = null;
-      // User-issued command overrides the tank attack-anim root, so a fresh
-      // move beats the in-progress fire window.
-      e.attackEffectMs = 0;
+      unitCommands.push({ unit: e, cmd });
     } else if (isBuilding(e) && canBuildingProduceUnits(e.kind)) {
       e.rallyPoint = { x: wx, y: wy };
     }
+  }
+
+  // Pass 2: formation + Phase 58 convoy speed only when ≥2 ground-targeted
+  // (move/attackMove) units are selected. Entity-targeted commands bypass.
+  const formationUnits = unitCommands
+    .filter(({ cmd }) => cmd.type === 'move' || cmd.type === 'attackMove')
+    .map(({ unit }) => unit);
+  const slots = formationUnits.length >= 2 ? assignFormationSlots(world, formationUnits, clampedClick) : null;
+  const groupSpeed = formationUnits.length >= 2 ? minSpeed(formationUnits) : undefined;
+
+  // Pass 3: assign commands. Slot lookup substitutes cmd.target when applicable;
+  // reset block (path, attackTargetId, attackEffectMs, groupSpeed) runs for all.
+  for (const { unit, cmd } of unitCommands) {
+    unit.command = withFormationTarget(cmd, slots, unit.id);
+    unit.path = null;
+    unit.attackTargetId = null;
+    // User-issued command overrides the tank attack-anim root, so a fresh
+    // move beats the in-progress fire window.
+    unit.attackEffectMs = 0;
+    unit.groupSpeed = slots?.has(unit.id) ? groupSpeed : undefined;
+    clearRepathTimer(unit.id);
   }
 }
 
@@ -62,16 +85,47 @@ export function issueAttackModeClick(
   const { world } = game;
   const target = pickEntityAt(world, wx, wy);
   const cmd = chooseAttackModeCommand(world, target, wx, wy);
+  const clampedClick = clampMoveTargetToWalkable(world, { x: wx, y: wy });
 
+  // Gather player units first so we know the formation set before mutating.
+  const units: Entity[] = [];
   for (const id of world.selection) {
     const e = world.entities.get(id);
     if (!e || e.team !== 'player') continue;
     if (!isUnit(e)) continue;
-    e.command = cmd;
+    units.push(e);
+  }
+
+  const useFormation = cmd.type === 'attackMove' && units.length >= 2;
+  const slots = useFormation ? assignFormationSlots(world, units, clampedClick) : null;
+  const groupSpeed = useFormation ? minSpeed(units) : undefined;
+
+  for (const e of units) {
+    e.command = withFormationTarget(cmd, slots, e.id);
     e.path = null;
     e.attackTargetId = null;
     e.attackEffectMs = 0;
+    e.groupSpeed = slots?.has(e.id) ? groupSpeed : undefined;
+    clearRepathTimer(e.id);
   }
+}
+
+/**
+ * If `slots` holds an entry for `unitId` AND `cmd` is a ground-targeted move
+ * (move / attackMove), returns a new Command with cmd.target replaced by the
+ * formation slot. Otherwise returns `cmd` unchanged.
+ */
+function withFormationTarget(
+  cmd: Command,
+  slots: Map<EntityId, Vec2> | null,
+  unitId: EntityId,
+): Command {
+  if (!slots) return cmd;
+  const slot = slots.get(unitId);
+  if (!slot) return cmd;
+  if (cmd.type === 'move') return { type: 'move', target: slot };
+  if (cmd.type === 'attackMove') return { type: 'attackMove', target: slot };
+  return cmd;
 }
 
 export function chooseAttackModeCommand(
@@ -292,6 +346,7 @@ export function stopUnit(unit: Entity): void {
   unit.path = null;
   unit.pathTargetCell = null;
   unit.attackTargetId = null;
+  unit.groupSpeed = undefined;
   unit.gatherSubState = undefined;
   unit.gatherTimer = 0;
   unit.gatherNodeId = null;

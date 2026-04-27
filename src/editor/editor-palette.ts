@@ -1,13 +1,19 @@
 import type { TileKind } from '../game/map/types';
 import {
-  ENTITY_PALETTE,
+  BRUSH_SIZES,
+  BUILDING_KINDS,
+  NEUTRAL_KINDS,
+  PLACEABLE_TEAMS,
   PRESET_OPTIONS,
   TILE_PALETTE,
+  UNIT_KINDS,
   setSelectedEntity,
+  type BrushSize,
+  type EditorEntityKind,
   type EditorState,
   type EditorTool,
+  type PlaceableTeam,
   type PresetId,
-  type SelectedEntity,
 } from './editor-state';
 
 export interface EditorPaletteCallbacks {
@@ -92,6 +98,20 @@ export function mountEditorPalette(
   }
   root.append(section('Tools', toolRow));
 
+  const brushButtons = new Map<BrushSize, HTMLButtonElement>();
+  const brushRow = document.createElement('div');
+  brushRow.className = 'editor-row';
+  for (const size of BRUSH_SIZES) {
+    const brushButton = button(brushLabel(size), () => {
+      state.brushSize = size;
+      state.tool = 'paint';
+      view.update();
+    });
+    brushButtons.set(size, brushButton);
+    brushRow.append(brushButton);
+  }
+  root.append(section('Brush', brushRow));
+
   const tileButtons = new Map<TileKind, HTMLButtonElement>();
   const tileStack = stack();
   for (const tile of TILE_PALETTE) {
@@ -106,18 +126,36 @@ export function mountEditorPalette(
   }
   root.append(section('Tiles', tileStack));
 
-  const entityButtons = new Map<string, HTMLButtonElement>();
-  const entityStack = stack();
-  for (const paletteEntity of ENTITY_PALETTE) {
-    const entityButton = button(paletteEntity.label, () => {
-      setSelectedEntity(state, paletteEntity.entity);
-      state.tool = 'place';
+  const teamButtons = new Map<PlaceableTeam, HTMLButtonElement>();
+  const teamRow = document.createElement('div');
+  teamRow.className = 'editor-row';
+  for (const team of PLACEABLE_TEAMS) {
+    const teamButton = button(teamLabel(team), () => {
+      state.selectedTeam = team;
       view.update();
     });
-    entityButtons.set(entityKey(paletteEntity.entity), entityButton);
-    entityStack.append(entityButton);
+    teamButtons.set(team, teamButton);
+    teamRow.append(teamButton);
   }
-  root.append(section('Entities', entityStack));
+  root.append(section('Team', teamRow));
+
+  const entityButtons = new Map<EditorEntityKind, HTMLButtonElement>();
+  function appendEntityGroup(label: string, kinds: readonly EditorEntityKind[]): void {
+    const group = stack();
+    for (const kind of kinds) {
+      const entityButton = button(kind, () => {
+        setSelectedEntity(state, kind);
+        state.tool = 'place';
+        view.update();
+      });
+      entityButtons.set(kind, entityButton);
+      group.append(entityButton);
+    }
+    root.append(section(label, group));
+  }
+  appendEntityGroup('Units', UNIT_KINDS);
+  appendEntityGroup('Buildings', BUILDING_KINDS);
+  appendEntityGroup('Resources / Special', NEUTRAL_KINDS);
 
   const saveStack = stack();
   const saveStatus = document.createElement('div');
@@ -151,12 +189,17 @@ export function mountEditorPalette(
       for (const [tool, toolButton] of toolButtons) {
         toolButton.dataset.active = String(state.tool === tool);
       }
+      for (const [size, brushButton] of brushButtons) {
+        brushButton.dataset.active = String(state.brushSize === size);
+      }
       for (const [kind, tileButton] of tileButtons) {
         tileButton.dataset.active = String(state.selectedTile === kind);
       }
-      const selectedKey = entityKey(state.selectedEntity);
-      for (const [key, entityButton] of entityButtons) {
-        entityButton.dataset.active = String(key === selectedKey);
+      for (const [team, teamButton] of teamButtons) {
+        teamButton.dataset.active = String(state.selectedTeam === team);
+      }
+      for (const [kind, entityButton] of entityButtons) {
+        entityButton.dataset.active = String(state.selectedEntity.kind === kind);
       }
       cellText.textContent = state.hoverCell
         ? `Cell: (${state.hoverCell.cellX},${state.hoverCell.cellY})`
@@ -231,8 +274,22 @@ function toolLabel(tool: EditorTool): string {
   }
 }
 
-function entityKey(entity: SelectedEntity): string {
-  return `${entity.kind}:${entity.team ?? 'neutral'}`;
+function brushLabel(size: BrushSize): string {
+  switch (size) {
+    case 1:
+      return '1×1';
+    case 2:
+      return '2×2 (4)';
+  }
+}
+
+function teamLabel(team: PlaceableTeam): string {
+  switch (team) {
+    case 'player':
+      return 'Player';
+    case 'enemy':
+      return 'Enemy';
+  }
 }
 
 function readPresetId(value: string): PresetId | null {

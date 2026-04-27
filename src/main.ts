@@ -1,9 +1,10 @@
 import { applyOverridesAtStartup } from './game/balance-overrides';
-import { spawnBuilding, spawnUnit } from './game/entities';
+import { spawnBuilding, spawnGasGeyser, spawnMineralNode, spawnUnit } from './game/entities';
 import { applyMap, expansionFrontPreset, loadAutotileSheet } from './game/map';
 import { panBy } from './game/camera';
 import { createGame, startGame, type Game } from './game/loop';
 import { runFrame } from './game/handler';
+import { startCombatTrace } from './game/systems/combat';
 import { HumanPlayer } from './game/players/human-player';
 import { NanoclawPlayer } from './game/players/nanoclaw-player';
 import { NoOpPlayer } from './game/players/no-op-player';
@@ -11,9 +12,12 @@ import { OpenClawPlayer } from './game/players/openclaw-player';
 import { ScriptedAI } from './game/players/scripted-ai';
 import type { InspectableLLMPlayer, Player } from './game/players/types';
 import { runTick } from './game/simulate';
-import { cellToPx, createWorld, type World } from './game/world';
+import { cellToPx, createWorld, resetWorld, type World } from './game/world';
+import { deserializeEditorMap, type EditorMapJson } from './editor/editor-io';
+import type { EditorEntity } from './editor/editor-state';
 import { loadSprites } from './render/sprites';
-import type { Entity } from './types';
+import { DEFAULT_MAP_KEY } from './render/ui';
+import { CELL, type Entity } from './types';
 
 // Mutates UNIT_DEFS / BUILDING_DEFS / UNIT_PRODUCTION before any spawn — must run before world build.
 applyOverridesAtStartup();
@@ -41,6 +45,11 @@ const { tiles, spawns } = expansionFrontPreset.generate(SEED);
 applyMap(world, tiles, spawns);
 // Expose for in-browser devtools probing — read-only inspection only.
 (window as unknown as { __world?: World }).__world = world;
+// Devtools-callable diagnostic: arms a per-tick log of player marines' combat
+// state. Use `__rts2Trace(30)` then trigger the chase scenario and copy the
+// console output. See startCombatTrace in systems/combat.ts.
+(window as unknown as { __rts2Trace?: (ticks?: number) => string }).__rts2Trace =
+  startCombatTrace;
 
 // Phase 38/39 — temporary enemy starter infra (workers + supplyDepot on a nearby
 // mineralNode) so ScriptedAI has something to gather. Preset currently spawns
@@ -109,6 +118,70 @@ function centerCameraOnPlayerCC(g: Game, canvas: HTMLCanvasElement): void {
   g.camera.y = cc.pos.y - g.camera.viewH / 2;
   // Clamp to world bounds — uses the same logic as panBy by passing zero delta.
   panBy(g.camera, 0, 0);
+}
+
+// Phase 53: rebuild world contents from a saved editor JSON. Used when the user
+// picks any non-default option in the AI-selector modal's map dropdown.
+function applyCustomMapToWorld(world: World, json: EditorMapJson): void {
+  resetWorld(world);
+  for (let i = 0; i < json.tiles.length; i++) world.tiles[i] = json.tiles[i];
+  let dropped = 0;
+  for (const e of json.entities) {
+    if (!spawnFromEditor(world, e)) {
+      dropped++;
+      console.warn(`[rts2] custom map: unsupported entity kind dropped: ${e.kind}`);
+    }
+  }
+  if (dropped > 0) {
+    console.warn(`[rts2] custom map: ${dropped} entity(s) dropped — see warnings above`);
+  }
+}
+
+function spawnFromEditor(world: World, e: EditorEntity): boolean {
+  const team = e.team ?? 'neutral';
+  // 'neutral' coerces to a sensible default per-kind; resource nodes stay
+  // neutral, units/buildings default to player. Editor never lets you place
+  // a 'neutral' unit, but be defensive.
+  const teamForUnit = team === 'neutral' ? 'player' : team;
+  switch (e.kind) {
+    case 'mineralNode':
+      spawnMineralNode(world, e.cellX, e.cellY, e.remaining);
+      return true;
+    case 'gasGeyser':
+      spawnGasGeyser(world, e.cellX, e.cellY);
+      return true;
+    case 'commandCenter':
+    case 'barracks':
+    case 'turret':
+    case 'refinery':
+    case 'factory':
+    case 'supplyDepot':
+      spawnBuilding(world, e.kind, teamForUnit, e.cellX, e.cellY);
+      return true;
+    case 'enemyDummy':
+      spawnUnit(world, 'enemyDummy', 'enemy', {
+        x: e.cellX * CELL + CELL / 2,
+        y: e.cellY * CELL + CELL / 2,
+      });
+      return true;
+    case 'worker':
+    case 'marine':
+    case 'tank':
+    case 'tank-light':
+    case 'medic':
+      spawnUnit(world, e.kind, teamForUnit, {
+        x: e.cellX * CELL + CELL / 2,
+        y: e.cellY * CELL + CELL / 2,
+      });
+      return true;
+    default: {
+      // Exhaustive check — TypeScript will error here if a new EntityKind is
+      // added to types.ts without a case above.
+      const _exhaustive: never = e.kind;
+      void _exhaustive;
+      return false;
+    }
+  }
 }
 
 // Phase 42: runtime enemy AI selector.
@@ -272,6 +345,53 @@ Promise.all([loadSprites(), loadAutotileSheet()])
     // to read activeKind (would create a cycle). Stash a getter on the game
     // object so loop.ts can mirror it onto HUDState before draw.
     game.activeEnemyKind = activeKindGetter;
+
+    // Phase 53: window-side hook for the overlay click handler. Loads a saved
+    // map JSON from public/maps, validates via deserializeEditorMap, and
+    // rebuilds the world in place. Caller awaits before swap()ing the AI.
+    interface CustomMapApi {
+      __startCustomMap: (name: string) => Promise<{ ok: boolean; message: string }>;
+    }
+    const startCustomMap = async (
+      name: string,
+    ): Promise<{ ok: boolean; message: string }> => {
+      try {
+        const res = await fetch(`/maps/${encodeURIComponent(name)}.json`);
+        if (!res.ok) {
+          return { ok: false, message: `fetch /maps/${name}.json: HTTP ${res.status}` };
+        }
+        const text = await res.text();
+        const json = deserializeEditorMap(text);
+        applyCustomMapToWorld(world, json);
+        centerCameraOnPlayerCC(game, canvas);
+        console.info(
+          `[rts2] applied custom map: ${name} (${json.entities.length} entities, ${json.tiles.length} tiles)`,
+        );
+        return { ok: true, message: `loaded ${name}` };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error('[rts2] startCustomMap failed:', err);
+        return { ok: false, message: msg };
+      }
+    };
+    (window as unknown as CustomMapApi).__startCustomMap = startCustomMap;
+
+    // Phase 53: populate the map dropdown. Fire-and-forget — if the fetch
+    // fails or the dir is empty, the dropdown still shows the default option.
+    game.hud.selectedMap = DEFAULT_MAP_KEY;
+    void fetch('/api/maps')
+      .then((r) => (r.ok ? r.json() : Promise.resolve({ maps: [] })))
+      .then((data: { maps?: unknown }) => {
+        const list = Array.isArray(data.maps)
+          ? data.maps.filter((x): x is string => typeof x === 'string')
+          : [];
+        game.hud.mapList = list;
+        console.info(`[rts2] map list: [${list.join(', ')}] (${list.length} saved)`);
+      })
+      .catch((err: unknown) => {
+        console.warn('[rts2] /api/maps fetch failed:', err);
+        game.hud.mapList = [];
+      });
 
     hideLoading();
     startGame(game);

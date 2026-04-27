@@ -10,6 +10,8 @@ import type { AICommand, GameView, Player } from './types';
  */
 export class NoOpPlayer implements Player {
   readonly team: Team;
+  // Same throttle rationale as HumanPlayer — no commands, no need for buildView.
+  readonly viewIntervalTicks = Number.POSITIVE_INFINITY;
 
   constructor(team: Team) {
     this.team = team;

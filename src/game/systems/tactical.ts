@@ -64,14 +64,23 @@ const ARMED_KINDS: ReadonlySet<EntityKind> = new Set<EntityKind>([
   'medic',
 ]);
 
+// Phase 54: scratch buffer for the single-pass armed-unit scan. Reused across
+// ticks (cleared on entry) so we don't re-allocate ~50-element arrays every
+// 50ms. Population is bounded by ARMED_KINDS so the buffer stays small.
+const armedScratch: Entity[] = [];
+
 export function tacticalSystem(world: World): void {
   ensureSpatialGrid(world);
 
-  // Pre-compute group centroid for hold-line. We only need this when there's
-  // at least one unit in attackMove — bail early so single-unit scenarios
-  // don't pay for the iteration.
-  const centroid = computeAttackMoveCentroid(world);
-
+  // Phase 54: single-pass fold — the previous implementation walked
+  // world.entities.values() twice (once to compute the attackMove centroid,
+  // once for retreat/chase/holdLine). Now we accumulate centroid sums AND
+  // collect armed units into a scratch array in one walk; the second pass
+  // only iterates that array (a few dozen entities tops).
+  armedScratch.length = 0;
+  let sumX = 0;
+  let sumY = 0;
+  let amCount = 0;
   for (const e of world.entities.values()) {
     if (e.dead) continue;
     if (!ARMED_KINDS.has(e.kind)) continue;
@@ -80,7 +89,19 @@ export function tacticalSystem(world: World): void {
     // retreat or chase — skip them entirely. Medics have no attackRange but
     // CAN retreat, so we don't gate on attackRange.
     if (!e.speed || e.speed <= 0) continue;
+    armedScratch.push(e);
+    if (e.command && e.command.type === 'attackMove') {
+      sumX += e.pos.x;
+      sumY += e.pos.y;
+      amCount++;
+    }
+  }
+  // Mirrors the old computeAttackMoveCentroid contract: null when fewer than
+  // two units are in attackMove (single units have no formation to hold).
+  const centroid: Vec2 | null =
+    amCount < 2 ? null : { x: sumX / amCount, y: sumY / amCount };
 
+  for (const e of armedScratch) {
     if (handleRetreat(world, e)) continue;
     handleChaseLeash(world, e);
     handleHoldLine(world, e, centroid);
@@ -234,10 +255,15 @@ function handleHoldLine(world: World, e: Entity, centroid: Vec2 | null): void {
   if (dx * dx + dy * dy <= maxPx * maxPx) return;
 
   // Out of formation — drop the chase target so combat won't request a path
-  // toward it. The attackMove command stays intact, so driveCommands re-aims
-  // back along the original march line.
+  // toward it. The attackMove command stays intact. Phase 56-C: don't null
+  // path. Path-null forces driveCommands to re-request toward cmd.target,
+  // costing an A* call (potentially a 30ms cap-fire) and adding shouldRepath-
+  // gate stutter. Clearing attackTargetId is enough — combat won't repath
+  // toward chase target on the next tick, and the unit continues its existing
+  // path (toward chase target or cmd.target, both fine). The leash semantic is
+  // preserved as a soft constraint: autoAcquire may re-pick the same target,
+  // but the unit walks naturally rather than snapping.
   e.attackTargetId = null;
-  e.path = null;
 }
 
 function ensureTacticalState(e: Entity): NonNullable<Entity['tacticalState']> {
@@ -247,25 +273,6 @@ function ensureTacticalState(e: Entity): NonNullable<Entity['tacticalState']> {
 
 function clearTacticalState(e: Entity): void {
   e.tacticalState = undefined;
-}
-
-// Centroid of all friendly units currently in attackMove, grouped by team.
-// Returns null if no team has > 1 attackMove unit (single units have no
-// formation to hold). Computed once per tick in tacticalSystem.
-function computeAttackMoveCentroid(world: World): Vec2 | null {
-  let sumX = 0;
-  let sumY = 0;
-  let count = 0;
-  for (const e of world.entities.values()) {
-    if (e.dead) continue;
-    if (!ARMED_KINDS.has(e.kind)) continue;
-    if (!e.command || e.command.type !== 'attackMove') continue;
-    sumX += e.pos.x;
-    sumY += e.pos.y;
-    count++;
-  }
-  if (count < 2) return null;
-  return { x: sumX / count, y: sumY / count };
 }
 
 // Find the nearest own-team CC (alive, not under construction). Uses

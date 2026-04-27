@@ -1,4 +1,4 @@
-import type { BuildOrderPhase } from './build-order-tracker';
+import type { BuildOrderPhase, PhaseMode } from './build-order-tracker';
 import { formatBuildOrderPhase } from './build-order-tracker';
 import type { DecisionRecord } from './decision-history';
 import { formatDecisionHistory } from './decision-history';
@@ -44,6 +44,12 @@ export interface PromptContext {
    * before reading the unattributed kill-feed below.
    */
   readonly rallyWarnings?: readonly string[];
+  /**
+   * Phase 55 — selects directive vs autonomous tone for state-summary text.
+   * Defaults to 'directive' (NanoclawPlayer/Claude). OpenClawPlayer/codex
+   * passes 'autonomous'.
+   */
+  readonly mode?: PhaseMode;
 }
 
 /**
@@ -117,7 +123,7 @@ function appendContextSections(lines: string[], ctx: PromptContext): void {
   }
   if (ctx.summary) {
     lines.push('--- Synthesized State ---');
-    lines.push(formatStateSummary(ctx.summary));
+    lines.push(formatStateSummary(ctx.summary, ctx.mode ?? 'directive'));
     lines.push('');
   }
   if (ctx.phase) {

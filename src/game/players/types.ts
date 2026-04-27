@@ -72,6 +72,13 @@ export interface CommandResult {
 
 export interface Player {
   readonly team: Team;
+  // Phase 54: per-player throttle for buildView + tick(). The runner skips a
+  // player whose `(world.tickCount % viewIntervalTicks) !== 0`. Default = 1
+  // (every tick). Set to 5 for LLM/scripted AIs whose decision cadence is much
+  // slower than 50ms, or `Number.POSITIVE_INFINITY` for HumanPlayer / NoOpPlayer
+  // where commands flow through input.ts (HUD) rather than tick(). The runner
+  // guards `Number.isFinite(interval)` so Infinity == "skip every tick".
+  readonly viewIntervalTicks?: number;
   // Must be non-blocking — game loop runs every 50ms; LLM-backed players buffer
   // async responses and drain on tick (see ClaudeCLIPlayer planned for Phase 40).
   tick(view: GameView, dt: number): readonly AICommand[];

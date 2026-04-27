@@ -450,3 +450,148 @@ describe('formatStateSummary — Phase 45 lines', () => {
     expect(formatStateSummary(summarizeState(parity))).toContain('defensive_posture: parity');
   });
 });
+
+describe('summarizeState — visibleEnemies.commandCenters (Phase 55)', () => {
+  it('counts CCs separately while keeping them in buildings; total is not double-counted', () => {
+    const view = makeView({
+      visibleEnemies: [
+        ve(1, 'commandCenter', { team: 'player' }),
+        ve(2, 'marine', { team: 'player' }),
+        ve(3, 'marine', { team: 'player' }),
+        ve(4, 'marine', { team: 'player' }),
+        ve(5, 'barracks', { team: 'player' }),
+      ],
+    });
+    const s = summarizeState(view);
+    expect(s.visibleEnemies.commandCenters).toBe(1);
+    expect(s.visibleEnemies.marines).toBe(3);
+    // CC + barracks both buildings
+    expect(s.visibleEnemies.buildings).toBe(2);
+    // total = workers(0) + marines(3) + tanks(0) + buildings(2) + other(0) = 5
+    expect(s.visibleEnemies.total).toBe(5);
+  });
+
+  it('zero CCs surfaces zero', () => {
+    const view = makeView({
+      visibleEnemies: [ve(1, 'marine', { team: 'player' })],
+    });
+    expect(summarizeState(view).visibleEnemies.commandCenters).toBe(0);
+  });
+
+  it('format includes "1 commandCenter" segment, ordered before buildings', () => {
+    const view = makeView({
+      visibleEnemies: [
+        ve(1, 'commandCenter', { team: 'player' }),
+        ve(2, 'barracks', { team: 'player' }),
+        ve(3, 'marine', { team: 'player' }),
+      ],
+    });
+    const text = formatStateSummary(summarizeState(view));
+    expect(text).toContain('1 commandCenter');
+    // remaining buildings (CC removed) is 1, rendered after CC
+    const idxCC = text.indexOf('1 commandCenter');
+    const idxBuilding = text.indexOf('1 building');
+    expect(idxCC).toBeGreaterThan(0);
+    expect(idxBuilding).toBeGreaterThan(idxCC);
+  });
+
+  it('format omits "0 building" when CC is the only building', () => {
+    const view = makeView({
+      visibleEnemies: [ve(1, 'commandCenter', { team: 'player' })],
+    });
+    const text = formatStateSummary(summarizeState(view));
+    expect(text).toContain('1 commandCenter');
+    expect(text).not.toMatch(/0 building/);
+  });
+});
+
+describe('formatStateSummary — Phase 55 autonomous mode', () => {
+  it('hoarding minerals critical contains no directive imperatives', () => {
+    const text = formatStateSummary(
+      summarizeState(makeView({ resources: { minerals: 600, gas: 0 } })),
+      'autonomous',
+    );
+    expect(text).not.toContain('queue marines, build barracks/refinery');
+    expect(text).not.toContain('fire MULTIPLE');
+    expect(text).not.toContain('NOW');
+    expect(text).toContain('minerals unspent: 600');
+    expect(text).toContain('(significant)');
+  });
+
+  it('hoarding minerals warn drops "spend NOW" / "queue marines, build barracks/refinery"', () => {
+    const text = formatStateSummary(
+      summarizeState(makeView({ resources: { minerals: 250, gas: 0 } })),
+      'autonomous',
+    );
+    expect(text).not.toContain('spend NOW');
+    expect(text).not.toContain('queue marines, build barracks/refinery');
+    expect(text).toContain('minerals unspent: 250');
+  });
+
+  it('hoarding gas critical/warn drops "produce tank/medic NOW" / from-factory imperatives', () => {
+    const tCrit = formatStateSummary(
+      summarizeState(makeView({ resources: { minerals: 0, gas: 500 } })),
+      'autonomous',
+    );
+    expect(tCrit).not.toContain('produce tank/medic NOW');
+    expect(tCrit).toContain('gas unspent');
+
+    const tWarn = formatStateSummary(
+      summarizeState(makeView({ resources: { minerals: 0, gas: 250 } })),
+      'autonomous',
+    );
+    expect(tWarn).not.toContain('produce tank/medic from factory/barracks');
+    expect(tWarn).toContain('gas unspent: 250');
+  });
+
+  it('defensive posture parity drops "max produce" / "see Spend Rules"', () => {
+    const view = makeView({
+      myEntities: [cc0(), ...myMarines(4)],
+      visibleEnemies: enemyMarines(2),
+    });
+    const text = formatStateSummary(summarizeState(view), 'autonomous');
+    expect(text).not.toContain('max produce');
+    expect(text).not.toContain('see Spend Rules');
+    expect(text).toContain('defensive_posture: parity');
+  });
+
+  it('defensive posture behind drops "max produce"', () => {
+    const view = makeView({
+      myEntities: [cc0(), ...myMarines(2)],
+      visibleEnemies: enemyMarines(6),
+    });
+    const text = formatStateSummary(summarizeState(view), 'autonomous');
+    expect(text).not.toContain('max produce');
+    expect(text).not.toContain('see Spend Rules');
+    expect(text).toContain('defensive_posture: behind');
+  });
+
+  it('defensive posture critical drops "defend now, queue marines/tanks on every barracks/factory"', () => {
+    const view = makeView({
+      myEntities: [cc0(), ...myMarines(4)],
+      visibleEnemies: [ve(50, 'marine', { team: 'player', pos: { x: 16 * 5, y: 0 } })],
+    });
+    const text = formatStateSummary(summarizeState(view), 'autonomous');
+    expect(text).not.toContain('defend now');
+    expect(text).not.toContain('queue marines/tanks on every barracks/factory');
+    expect(text).not.toContain('see Spend Rules');
+    expect(text).toContain('defensive_posture: critical');
+  });
+
+  it('formatIdleArmy drops "deploy them" / "see Spend Rules §A1"', () => {
+    const view = makeView({
+      myEntities: [
+        cc0(),
+        ve(10, 'marine'),
+        ve(11, 'marine'),
+        ve(12, 'marine'),
+        ve(13, 'tank'),
+        ve(14, 'medic'),
+      ],
+    });
+    const text = formatStateSummary(summarizeState(view), 'autonomous');
+    expect(text).not.toContain('deploy them');
+    expect(text).not.toContain('see Spend Rules §A1');
+    expect(text).toContain('army_idle: 5');
+  });
+});

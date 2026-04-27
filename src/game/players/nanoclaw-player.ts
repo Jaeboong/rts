@@ -72,6 +72,10 @@ export interface AIExchange {
  */
 export class NanoclawPlayer implements Player {
   readonly team: Team;
+  // Phase 54: LLM round-trip is 5-15s; the `intervalMs` gate already throttles
+  // outbound requests. buildView at every tick just feeds the buffer-drain
+  // path with stale data. 5-tick view freshness is more than enough.
+  readonly viewIntervalTicks = 5;
   private buffer: AICommand[] = [];
   private inFlight = false;
   // Phase 42: HUD badge gate. Flipped in warmup() so the runtime swap can show

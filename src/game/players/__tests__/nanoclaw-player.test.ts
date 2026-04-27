@@ -458,3 +458,45 @@ describe('NanoclawPlayer — exposes summary + phase for inspector', () => {
     expect(p.lastBuildPhase()).not.toBeNull();
   });
 });
+
+describe('NanoclawPlayer — Phase 55 directive-mode regression', () => {
+  // Phase 55 changed OpenClaw to autonomous mode but Nanoclaw must keep its
+  // directive imperatives. This test fires a request into a scene that exercises
+  // hoarding/army-build/attack and verifies the prompt still carries the
+  // directive phrases that the autonomous path strips.
+  it('prompt still contains directive imperatives (regression)', () => {
+    const mock = makeMockFetch(async () =>
+      jsonResponse({ success: true, output: '[]' }),
+    );
+    const p = new NanoclawPlayer('enemy', {
+      intervalMs: 0,
+      fetchFn: mock.fn,
+      nowFn: () => 0,
+    });
+    const view = makeView({
+      resources: { minerals: 600, gas: 0 }, // hoarding critical
+      myEntities: [
+        { id: 1, kind: 'commandCenter', team: 'enemy', pos: { x: 0, y: 0 }, hp: 1000, maxHp: 1000 },
+        ...Array.from({ length: 8 }, (_, i) => ({
+          id: 10 + i,
+          kind: 'worker' as const,
+          team: 'enemy' as const,
+          pos: { x: 0, y: 0 },
+          hp: 40,
+          maxHp: 40,
+          commandType: 'gather' as const,
+        })),
+        { id: 50, kind: 'barracks', team: 'enemy', pos: { x: 0, y: 0 }, hp: 800, maxHp: 800 },
+        // 1 marine — army-build directive should still fire
+        { id: 100, kind: 'marine', team: 'enemy', pos: { x: 0, y: 0 }, hp: 60, maxHp: 60 },
+      ],
+      // No visible enemies — keeps step 4 (army-build) reachable instead of
+      // step 0a/0b firing on the default enemyDummy at (0,0).
+      visibleEnemies: [],
+    });
+    p.tick(view, 1 / 20);
+    const body = JSON.parse(mock.calls[0].init?.body as string) as { message: string };
+    expect(body.message).toContain('fire MULTIPLE');
+    expect(body.message).toContain('QUEUE marines on EVERY');
+  });
+});

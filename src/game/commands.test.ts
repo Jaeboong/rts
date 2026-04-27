@@ -8,8 +8,10 @@ import {
   chooseUnitCommand,
   clampMoveTargetToWalkable,
   exitAttackMode,
+  issueAttackModeClick,
   issueRightClick,
   issueUIAction,
+  stopUnit,
   tryEnterAttackMode,
   unclaimedGeyserAt,
   unclaimedMineralNodeAt,
@@ -705,5 +707,233 @@ describe('issueRightClick: rally point restricted to production buildings', () =
     issueRightClick(makeGame(w), 40 * CELL + 4, 40 * CELL + 4, false);
 
     expect(tur.rallyPoint).toBeNull();
+  });
+});
+
+describe('issueRightClick: group-move formation (Phase 57)', () => {
+  it('single selected marine — cmd.target equals click (no formation when N=1)', () => {
+    const w = createWorld();
+    const m = spawnUnit(w, 'marine', 'player', cellToPx(10, 10));
+    w.selection.add(m.id);
+
+    const wx = 40 * CELL + 4;
+    const wy = 40 * CELL + 4;
+    issueRightClick(makeGame(w), wx, wy, false);
+
+    expect(m.command?.type).toBe('move');
+    if (m.command?.type === 'move') {
+      expect(m.command.target.x).toBe(wx);
+      expect(m.command.target.y).toBe(wy);
+    }
+  });
+
+  it('4 selected marines, ground click → 4 unique cmd.target values, all near click', () => {
+    const w = createWorld();
+    const click = cellToPx(60, 60);
+    const marines = [
+      spawnUnit(w, 'marine', 'player', cellToPx(10, 10)),
+      spawnUnit(w, 'marine', 'player', cellToPx(11, 10)),
+      spawnUnit(w, 'marine', 'player', cellToPx(12, 10)),
+      spawnUnit(w, 'marine', 'player', cellToPx(13, 10)),
+    ];
+    for (const m of marines) w.selection.add(m.id);
+
+    issueRightClick(makeGame(w), click.x, click.y, false);
+
+    const targets: Array<{ x: number; y: number }> = [];
+    for (const m of marines) {
+      expect(m.command?.type).toBe('move');
+      if (m.command?.type === 'move') {
+        targets.push(m.command.target);
+      }
+    }
+    expect(targets.length).toBe(4);
+
+    // All distinct.
+    const keys = targets.map((t) => `${t.x},${t.y}`);
+    expect(new Set(keys).size).toBe(4);
+
+    // All within ~2 rings of click (radius 2*STRIDE = 64px).
+    for (const t of targets) {
+      const dx = t.x - click.x;
+      const dy = t.y - click.y;
+      expect(Math.sqrt(dx * dx + dy * dy)).toBeLessThanOrEqual(2 * 2 * CELL + 1);
+    }
+  });
+
+  it('right-click on hostile entity → all units share Attack command, NO formation', () => {
+    const w = createWorld();
+    const enemy = spawnUnit(w, 'enemyDummy', 'enemy', cellToPx(60, 60));
+    const marines = [
+      spawnUnit(w, 'marine', 'player', cellToPx(10, 10)),
+      spawnUnit(w, 'marine', 'player', cellToPx(11, 10)),
+      spawnUnit(w, 'marine', 'player', cellToPx(12, 10)),
+    ];
+    for (const m of marines) w.selection.add(m.id);
+
+    issueRightClick(makeGame(w), enemy.pos.x, enemy.pos.y, false);
+
+    for (const m of marines) {
+      expect(m.command).toEqual({ type: 'attack', targetId: enemy.id });
+    }
+  });
+});
+
+describe('issueAttackModeClick: group-move formation (Phase 57)', () => {
+  it('4 marines + ground click → 4 unique attackMove targets', () => {
+    const w = createWorld();
+    const click = cellToPx(60, 60);
+    const marines = [
+      spawnUnit(w, 'marine', 'player', cellToPx(10, 10)),
+      spawnUnit(w, 'marine', 'player', cellToPx(11, 10)),
+      spawnUnit(w, 'marine', 'player', cellToPx(12, 10)),
+      spawnUnit(w, 'marine', 'player', cellToPx(13, 10)),
+    ];
+    for (const m of marines) w.selection.add(m.id);
+
+    issueAttackModeClick(makeGame(w), click.x, click.y);
+
+    const targets: Array<{ x: number; y: number }> = [];
+    for (const m of marines) {
+      expect(m.command?.type).toBe('attackMove');
+      if (m.command?.type === 'attackMove') {
+        targets.push(m.command.target);
+      }
+    }
+    expect(targets.length).toBe(4);
+    const keys = targets.map((t) => `${t.x},${t.y}`);
+    expect(new Set(keys).size).toBe(4);
+  });
+
+  it('attack-mode click on hostile target → all marines share Attack command, NO formation', () => {
+    const w = createWorld();
+    const enemy = spawnUnit(w, 'enemyDummy', 'enemy', cellToPx(60, 60));
+    const marines = [
+      spawnUnit(w, 'marine', 'player', cellToPx(10, 10)),
+      spawnUnit(w, 'marine', 'player', cellToPx(11, 10)),
+      spawnUnit(w, 'marine', 'player', cellToPx(12, 10)),
+      spawnUnit(w, 'marine', 'player', cellToPx(13, 10)),
+    ];
+    for (const m of marines) w.selection.add(m.id);
+
+    issueAttackModeClick(makeGame(w), enemy.pos.x, enemy.pos.y);
+
+    for (const m of marines) {
+      expect(m.command).toEqual({ type: 'attack', targetId: enemy.id });
+    }
+  });
+});
+
+describe('Phase 58 convoy speed', () => {
+  it('tank + marine group move → both get groupSpeed = 50 (slowest)', () => {
+    const w = createWorld();
+    const tank = spawnUnit(w, 'tank', 'player', cellToPx(10, 10));
+    const marine = spawnUnit(w, 'marine', 'player', cellToPx(11, 10));
+    w.selection.add(tank.id);
+    w.selection.add(marine.id);
+
+    issueRightClick(makeGame(w), cellToPx(60, 60).x, cellToPx(60, 60).y, false);
+
+    expect(tank.groupSpeed).toBe(50);
+    expect(marine.groupSpeed).toBe(50);
+  });
+
+  it('5 marines group move → all get groupSpeed = 70 (min of identical)', () => {
+    const w = createWorld();
+    const marines = [
+      spawnUnit(w, 'marine', 'player', cellToPx(10, 10)),
+      spawnUnit(w, 'marine', 'player', cellToPx(11, 10)),
+      spawnUnit(w, 'marine', 'player', cellToPx(12, 10)),
+      spawnUnit(w, 'marine', 'player', cellToPx(13, 10)),
+      spawnUnit(w, 'marine', 'player', cellToPx(14, 10)),
+    ];
+    for (const m of marines) w.selection.add(m.id);
+
+    issueRightClick(makeGame(w), cellToPx(60, 60).x, cellToPx(60, 60).y, false);
+
+    for (const m of marines) {
+      expect(m.groupSpeed).toBe(70);
+    }
+  });
+
+  it('single marine move → groupSpeed === undefined (no convoy when N=1)', () => {
+    const w = createWorld();
+    const marine = spawnUnit(w, 'marine', 'player', cellToPx(10, 10));
+    w.selection.add(marine.id);
+
+    issueRightClick(makeGame(w), cellToPx(60, 60).x, cellToPx(60, 60).y, false);
+
+    expect(marine.groupSpeed).toBeUndefined();
+  });
+
+  it('group attack on enemy entity → groupSpeed === undefined for all', () => {
+    const w = createWorld();
+    const enemy = spawnUnit(w, 'enemyDummy', 'enemy', cellToPx(60, 60));
+    const tank = spawnUnit(w, 'tank', 'player', cellToPx(10, 10));
+    const marine = spawnUnit(w, 'marine', 'player', cellToPx(11, 10));
+    w.selection.add(tank.id);
+    w.selection.add(marine.id);
+
+    issueRightClick(makeGame(w), enemy.pos.x, enemy.pos.y, false);
+
+    expect(tank.groupSpeed).toBeUndefined();
+    expect(marine.groupSpeed).toBeUndefined();
+  });
+
+  it('group attackMode + ground click → all get groupSpeed = min', () => {
+    const w = createWorld();
+    const tank = spawnUnit(w, 'tank', 'player', cellToPx(10, 10));
+    const marine = spawnUnit(w, 'marine', 'player', cellToPx(11, 10));
+    w.selection.add(tank.id);
+    w.selection.add(marine.id);
+
+    const click = cellToPx(60, 60);
+    issueAttackModeClick(makeGame(w), click.x, click.y);
+
+    expect(tank.groupSpeed).toBe(50);
+    expect(marine.groupSpeed).toBe(50);
+  });
+
+  it('group attackMode + enemy entity click → groupSpeed === undefined', () => {
+    const w = createWorld();
+    const enemy = spawnUnit(w, 'enemyDummy', 'enemy', cellToPx(60, 60));
+    const tank = spawnUnit(w, 'tank', 'player', cellToPx(10, 10));
+    const marine = spawnUnit(w, 'marine', 'player', cellToPx(11, 10));
+    w.selection.add(tank.id);
+    w.selection.add(marine.id);
+
+    issueAttackModeClick(makeGame(w), enemy.pos.x, enemy.pos.y);
+
+    expect(tank.groupSpeed).toBeUndefined();
+    expect(marine.groupSpeed).toBeUndefined();
+  });
+
+  it('stopUnit clears groupSpeed', () => {
+    const w = createWorld();
+    const marine = spawnUnit(w, 'marine', 'player', cellToPx(10, 10));
+    marine.groupSpeed = 50;
+
+    stopUnit(marine);
+
+    expect(marine.groupSpeed).toBeUndefined();
+  });
+
+  it('subsequent single-unit move clears groupSpeed left over from a prior group call', () => {
+    const w = createWorld();
+    const tank = spawnUnit(w, 'tank', 'player', cellToPx(10, 10));
+    const marine = spawnUnit(w, 'marine', 'player', cellToPx(11, 10));
+    w.selection.add(tank.id);
+    w.selection.add(marine.id);
+
+    // Group call: both get groupSpeed = 50.
+    issueRightClick(makeGame(w), cellToPx(60, 60).x, cellToPx(60, 60).y, false);
+    expect(marine.groupSpeed).toBe(50);
+
+    // Now select only the marine and re-issue → single-unit path, clears.
+    w.selection.clear();
+    w.selection.add(marine.id);
+    issueRightClick(makeGame(w), cellToPx(70, 70).x, cellToPx(70, 70).y, false);
+
+    expect(marine.groupSpeed).toBeUndefined();
   });
 });

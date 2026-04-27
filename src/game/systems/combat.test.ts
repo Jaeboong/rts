@@ -233,7 +233,8 @@ describe('combat pursuit drift repath', () => {
     combatSystem(w, DT);
 
     expect(e.hp).toBeLessThan(startHp);
-    expect(m.path).toBeNull();
+    // Phase 56-A: combatHold (not path=null) is the in-range halt signal.
+    expect(m.combatHold).toBe(true);
   });
 });
 

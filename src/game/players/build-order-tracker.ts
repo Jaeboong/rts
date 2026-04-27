@@ -19,7 +19,23 @@ export type BuildStep =
   | 'tech-up-barracks'
   | 'army-build'
   | 'attack'
-  | 'defend';
+  | 'defend'
+  | 'strategic';
+
+/**
+ * Phase 55 — directive vs autonomous tone.
+ *
+ * directive (default, used by NanoclawPlayer/Claude): rationale + nextGoal
+ * are written as imperatives ("DEFEND:", "QUEUE marines on EVERY barracks",
+ * "press the attack THIS call"). Claude follows these literally.
+ *
+ * autonomous (used by OpenClawPlayer/codex): same rules drive the same
+ * `currentStep`, but the text describes the situation and explicitly leaves
+ * tactical decisions (timing, scale, target) to the model. Codex/GPT-5.5
+ * over-anchors on imperative text and stops scaling its army when told
+ * "until army >= 4".
+ */
+export type PhaseMode = 'directive' | 'autonomous';
 
 const TARGET_WORKERS = 8;
 const BARRACKS_COST = 150;
@@ -39,6 +55,7 @@ const ATTACK_TRIGGER_MARINES = 4;
 export function inferBuildOrderPhase(
   view: GameView,
   summary: StateSummary,
+  mode: PhaseMode = 'directive',
 ): BuildOrderPhase {
   // 0a. Phase 45 — defensivePosture=critical and we are NOT obviously winning the
   // micro fight (enemy >= half our army). The state-summary classifier already
@@ -51,6 +68,13 @@ export function inferBuildOrderPhase(
     summary.defensivePosture === 'critical' &&
     summary.enemyArmySize * 2 >= summary.army.total
   ) {
+    if (mode === 'autonomous') {
+      return {
+        currentStep: 'defend',
+        nextGoal: 'defensive_posture is critical (enemy combat unit at your base). You decide: defend, counter-attack, or trade',
+        rationale: `enemy ${summary.enemyArmySize} armed visible vs ${summary.army.total} ours`,
+      };
+    }
     return {
       currentStep: 'defend',
       nextGoal: 'DEFEND: queue marines on EVERY barracks AND tank on every factory THIS call; attackMove all idle armed units onto the nearest enemy combat unit',
@@ -65,6 +89,13 @@ export function inferBuildOrderPhase(
     summary.threats.nearestEnemyCells <= 18 &&
     summary.army.total < ATTACK_TRIGGER_MARINES
   ) {
+    if (mode === 'autonomous') {
+      return {
+        currentStep: 'defend',
+        nextGoal: `${summary.threats.combatUnits} enemy combat unit(s) within ${summary.threats.nearestEnemyCells} cells; your army=${summary.army.total} below the typical engagement size`,
+        rationale: 'engagement decision is yours',
+      };
+    }
     return {
       currentStep: 'defend',
       nextGoal: 'PULL workers + every army unit to the threat NOW; attackMove on the closest enemy combat unit',
@@ -74,6 +105,13 @@ export function inferBuildOrderPhase(
 
   // 1. No CC at all — we have nothing to bootstrap from.
   if (summary.buildings.commandCenters === 0) {
+    if (mode === 'autonomous') {
+      return {
+        currentStep: 'bootstrap',
+        nextGoal: 'no commandCenter; production gated until one is rebuilt',
+        rationale: 'survival mode',
+      };
+    }
     return {
       currentStep: 'bootstrap',
       nextGoal: 'SURVIVE — find any worker and gather; pray the CC respawns',
@@ -83,6 +121,13 @@ export function inferBuildOrderPhase(
 
   // 2. Worker count below target → make more workers (assumes a producing CC).
   if (summary.workers.total < TARGET_WORKERS) {
+    if (mode === 'autonomous') {
+      return {
+        currentStep: 'early-econ',
+        nextGoal: `worker count ${summary.workers.total} below typical target ${TARGET_WORKERS}; refinery still pending if no gas`,
+        rationale: 'economy ramp',
+      };
+    }
     return {
       currentStep: 'early-econ',
       nextGoal: `QUEUE 2+ workers immediately on the CC (have ${summary.workers.total}, target ${TARGET_WORKERS}); refinery should be up by tick 1200`,
@@ -95,6 +140,13 @@ export function inferBuildOrderPhase(
     summary.buildings.barracks === 0 &&
     summary.minerals >= BARRACKS_COST
   ) {
+    if (mode === 'autonomous') {
+      return {
+        currentStep: 'tech-up-barracks',
+        nextGoal: `no barracks yet; have ${summary.minerals}M (cost ${BARRACKS_COST}M)`,
+        rationale: 'no barracks → no marines',
+      };
+    }
     return {
       currentStep: 'tech-up-barracks',
       nextGoal: 'BUILD barracks NOW near the CC; if a refinery is not up yet, schedule it on the next tick',
@@ -102,8 +154,26 @@ export function inferBuildOrderPhase(
     };
   }
 
-  // 4. Barracks exists (any state) but army still small → keep producing.
-  if (
+  // 4. Barracks exists (any state). In autonomous mode the marine-count gate is
+  // dropped — codex picks its own composition. In directive mode we keep the
+  // hard "fill the queue until 4 marines" floor that Claude needs.
+  if (mode === 'autonomous') {
+    if (summary.buildings.barracks > 0) {
+      const built = summary.buildings.barracks - summary.buildings.underConstruction;
+      if (built > 0) {
+        return {
+          currentStep: 'army-build',
+          nextGoal: `${built} barracks ready; idle barracks produce nothing`,
+          rationale: 'queue what you want when you want',
+        };
+      }
+      return {
+        currentStep: 'tech-up-barracks',
+        nextGoal: 'wait for barracks to finish construction (do NOT idle workers — keep gathering)',
+        rationale: `${summary.buildings.underConstruction} barracks still under construction`,
+      };
+    }
+  } else if (
     summary.buildings.barracks > 0 &&
     summary.army.marines < TARGET_MARINES
   ) {
@@ -123,7 +193,8 @@ export function inferBuildOrderPhase(
   }
 
   // 5. Army size >= attack threshold — march on the enemy base.
-  if (summary.army.total >= ATTACK_TRIGGER_MARINES) {
+  // Skipped entirely in autonomous mode (codex chooses engagement timing).
+  if (mode !== 'autonomous' && summary.army.total >= ATTACK_TRIGGER_MARINES) {
     return {
       currentStep: 'attack',
       nextGoal: 'attackMove the marshalled army at the nearest visible enemy structure THIS call',
@@ -131,8 +202,16 @@ export function inferBuildOrderPhase(
     };
   }
 
-  // Fallback: keep gathering (we somehow have no work to do).
+  // Fallback. directive: keep gathering. autonomous: hand the model the single
+  // win-condition goal and let it decide composition + timing + targets.
   void view;
+  if (mode === 'autonomous') {
+    return {
+      currentStep: 'strategic',
+      nextGoal: 'Destroy all enemy units and structures. Consider enemy army size, expansions, and base layout — you decide composition, engagement timing, and target priority.',
+      rationale: 'single goal: destroy enemy. all tactical decisions yours.',
+    };
+  }
   return {
     currentStep: 'early-econ',
     nextGoal: 'keep workers on minerals; if minerals > 200, BUILD something this call',

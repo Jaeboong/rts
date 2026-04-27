@@ -2,6 +2,7 @@ import { CELL, GRID_H, GRID_W, WORLD_H, WORLD_W, type Team } from '../types';
 import type { SpriteAtlas, SpriteKey } from '../render/sprites';
 import type { TileKind } from '../game/map/types';
 import {
+  effectiveTeamForKind,
   entityCenterPx,
   getEntityFootprint,
   isInBounds,
@@ -154,17 +155,24 @@ function drawEntityOutline(ctx: CanvasRenderingContext2D, entity: EditorEntity):
 function drawHover(ctx: CanvasRenderingContext2D, state: EditorState): void {
   const hover = state.hoverCell;
   if (!hover || !isInBounds(hover.cellX, hover.cellY)) return;
+  const brush = state.tool === 'paint' ? state.brushSize : 1;
   ctx.strokeStyle = state.tool === 'erase' ? '#ff8b73' : '#fff2a1';
   ctx.lineWidth = 2;
-  ctx.strokeRect(hover.cellX * CELL + 1, hover.cellY * CELL + 1, CELL - 2, CELL - 2);
+  ctx.strokeRect(
+    hover.cellX * CELL + 1,
+    hover.cellY * CELL + 1,
+    brush * CELL - 2,
+    brush * CELL - 2,
+  );
 
   if (state.tool !== 'place') return;
+  const previewTeam = effectiveTeamForKind(state.selectedEntity.kind, state.selectedTeam);
   const preview: EditorEntity = {
     kind: state.selectedEntity.kind,
-    team: state.selectedEntity.team,
     cellX: hover.cellX,
     cellY: hover.cellY,
   };
+  if (previewTeam !== undefined) preview.team = previewTeam;
   const foot = getEntityFootprint(preview);
   ctx.strokeStyle = 'rgba(255, 242, 161, 0.7)';
   ctx.strokeRect(

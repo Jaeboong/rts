@@ -283,3 +283,117 @@ describe('inferBuildOrderPhase — determinism', () => {
     expect(infer(view)).toEqual(infer(view));
   });
 });
+
+describe('inferBuildOrderPhase — Phase 55 autonomous mode', () => {
+  function inferAuto(view: GameView) {
+    return inferBuildOrderPhase(view, summarizeState(view), 'autonomous');
+  }
+
+  it('autonomous + army=10 + econ ready → currentStep=strategic, "Destroy" present, no "attack"/"press"', () => {
+    // No ready barracks → step 4 falls through; with army=10 the autonomous
+    // path skips step 5 (attack) and reaches the strategic fallback. (Note:
+    // minerals < BARRACKS_COST=150 so step 3 also doesn't fire.)
+    const view = makeView({
+      resources: { minerals: 50, gas: 0 },
+      myEntities: [
+        ve(1, 'commandCenter'),
+        ...Array.from({ length: 8 }, (_, i) => ve(10 + i, 'worker', { commandType: 'gather' })),
+        ...Array.from({ length: 10 }, (_, i) => ve(100 + i, 'marine')),
+      ],
+    });
+    const p = inferAuto(view);
+    expect(p.currentStep).toBe('strategic');
+    expect(p.nextGoal).toContain('Destroy');
+    // soft tone — no imperatives
+    expect(p.nextGoal).not.toContain('attack');
+    expect(p.nextGoal).not.toContain('press');
+    expect(p.rationale).not.toContain('press the attack');
+    expect(p.rationale).not.toContain('THIS call');
+  });
+
+  it('autonomous + army-build with marines<TARGET_MARINES → currentStep=army-build, no count gate phrasing', () => {
+    const view = makeView({
+      resources: { minerals: 50, gas: 0 },
+      myEntities: [
+        ve(1, 'commandCenter'),
+        ...Array.from({ length: 8 }, (_, i) => ve(10 + i, 'worker', { commandType: 'gather' })),
+        ve(50, 'barracks'),
+        ve(100, 'marine'), // only 1 marine — directive would say "until army >= 4"
+      ],
+    });
+    const p = inferAuto(view);
+    expect(p.currentStep).toBe('army-build');
+    expect(p.nextGoal).not.toContain('until army >=');
+    expect(p.nextGoal).not.toMatch(/until army.*\d/);
+    expect(p.nextGoal).not.toContain('QUEUE');
+    expect(p.nextGoal).not.toContain('EVERY');
+  });
+
+  it('autonomous + defensivePosture critical → no DEFEND: / THIS call / queue marines on EVERY', () => {
+    const view = makeView({
+      resources: { minerals: 200, gas: 0 },
+      myEntities: [
+        ve(1, 'commandCenter', { pos: { x: 0, y: 0 } }),
+        ...Array.from({ length: 8 }, (_, i) => ve(10 + i, 'worker', { commandType: 'gather' })),
+        ve(50, 'barracks'),
+        ...Array.from({ length: 4 }, (_, i) => ve(100 + i, 'marine')),
+      ],
+      visibleEnemies: [
+        ve(99, 'marine', { team: 'player', pos: { x: 16 * 5, y: 0 } }),
+        ve(98, 'marine', { team: 'player', pos: { x: 16 * 100, y: 0 } }),
+        ve(97, 'marine', { team: 'player', pos: { x: 16 * 100, y: 0 } }),
+        ve(96, 'marine', { team: 'player', pos: { x: 16 * 100, y: 0 } }),
+      ],
+    });
+    const p = inferAuto(view);
+    expect(p.currentStep).toBe('defend');
+    expect(p.nextGoal).not.toContain('DEFEND:');
+    expect(p.nextGoal).not.toContain('THIS call');
+    expect(p.nextGoal).not.toContain('queue marines on EVERY');
+    expect(p.nextGoal).toContain('You decide');
+  });
+
+  it('autonomous + tech-up-barracks softens "BUILD barracks NOW"', () => {
+    const view = makeView({
+      resources: { minerals: 200, gas: 0 },
+      myEntities: [
+        ve(1, 'commandCenter'),
+        ...Array.from({ length: 8 }, (_, i) => ve(10 + i, 'worker', { commandType: 'gather' })),
+      ],
+    });
+    const p = inferAuto(view);
+    expect(p.currentStep).toBe('tech-up-barracks');
+    expect(p.nextGoal).not.toContain('BUILD barracks NOW');
+    expect(p.nextGoal).toContain('no barracks yet');
+  });
+
+  it('autonomous + early-econ softens "QUEUE 2+ workers immediately"', () => {
+    const view = makeView({
+      resources: { minerals: 50, gas: 0 },
+      myEntities: [
+        ve(1, 'commandCenter'),
+        ve(2, 'worker', { commandType: 'gather' }),
+      ],
+    });
+    const p = inferAuto(view);
+    expect(p.currentStep).toBe('early-econ');
+    expect(p.nextGoal).not.toContain('QUEUE 2+ workers');
+    expect(p.nextGoal).toContain('worker count');
+  });
+
+  it('directive mode (default) regression: produces same imperatives as before', () => {
+    // explicitly call with no mode — should match directive behavior
+    const view = makeView({
+      resources: { minerals: 50, gas: 0 },
+      myEntities: [
+        ve(1, 'commandCenter'),
+        ...Array.from({ length: 8 }, (_, i) => ve(10 + i, 'worker', { commandType: 'gather' })),
+        ve(50, 'barracks'),
+        ...Array.from({ length: 10 }, (_, i) => ve(100 + i, 'marine')),
+      ],
+    });
+    const p = inferBuildOrderPhase(view, summarizeState(view));
+    expect(p.currentStep).toBe('attack');
+    expect(p.rationale).toContain('press the attack');
+  });
+});

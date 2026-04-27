@@ -1,6 +1,6 @@
 import type { Team } from '../../types';
 
-import type { BuildOrderPhase } from './build-order-tracker';
+import type { BuildOrderPhase, PhaseMode } from './build-order-tracker';
 import { inferBuildOrderPhase } from './build-order-tracker';
 import type { DecisionRecord } from './decision-history';
 import { pushDecision } from './decision-history';
@@ -72,6 +72,8 @@ const WARMUP_TIMEOUT_MS = 180000;
  */
 export class OpenClawPlayer implements Player {
   readonly team: Team;
+  // Phase 54 — same rationale as NanoclawPlayer.viewIntervalTicks.
+  readonly viewIntervalTicks = 5;
   private buffer: AICommand[] = [];
   private inFlight = false;
   private warming = false;
@@ -201,7 +203,11 @@ export class OpenClawPlayer implements Player {
 
   private buildPromptCtx(view: GameView): PromptContext {
     const summary = summarizeState(view);
-    const phase = inferBuildOrderPhase(view, summary);
+    // Phase 55: codex runs in autonomous mode — softens the directive tone in
+    // build-order-tracker + state-summary so the model picks its own army size,
+    // engagement timing, and target priority instead of being told "QUEUE
+    // marines until 4" / "press the attack THIS call".
+    const phase = inferBuildOrderPhase(view, summary, 'autonomous');
     const events = this.eventTracker.update(view);
     const rally = this.rallyTracker.update(view);
     this.lastSummary = summary;
@@ -210,10 +216,11 @@ export class OpenClawPlayer implements Player {
       summary,
       phase,
       decisions: this.decisions,
-      notes: deriveNotes(summary, phase, this.decisions),
+      notes: deriveNotes(summary, phase, this.decisions, 'autonomous'),
       recentEventsBrief: events.brief,
       recentEventsDetailed: events.detailed,
       rallyWarnings: rally.warnings,
+      mode: 'autonomous' as const,
     };
   }
 
@@ -358,11 +365,17 @@ async function safeReadText(r: Response): Promise<string> {
  * Mirror of nanoclaw-player's deriveNotes. Kept inline (not extracted) per
  * the "no base-class refactor" constraint — duplication is cheaper than the
  * coupling.
+ *
+ * Phase 55: takes a PhaseMode. autonomous skips the imperative "Build phase
+ * says build barracks now" note so codex isn't forced into the directive
+ * timeline; idle-workers and last-cycle-rejected feedback stays for both
+ * modes (those are factual, not directive).
  */
 function deriveNotes(
   summary: StateSummary,
   phase: BuildOrderPhase,
   decisions: readonly DecisionRecord[],
+  mode: PhaseMode,
 ): string[] {
   const notes: string[] = [];
   if (summary.workers.idle > 0) {
@@ -372,6 +385,7 @@ function deriveNotes(
     );
   }
   if (
+    mode !== 'autonomous' &&
     phase.currentStep === 'tech-up-barracks' &&
     summary.minerals >= 150 &&
     summary.buildings.barracks === 0

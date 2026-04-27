@@ -3,19 +3,20 @@ import { describe, expect, it } from 'vitest';
 import { type Entity } from '../../types';
 import { WORKER_CARRY_CAP } from '../balance';
 import { spawnBuilding, spawnMineralNode, spawnUnit } from '../entities';
-import { cellToPx, createWorld, type World } from '../world';
+import { cellToPx, createWorld, removeEntity, type World } from '../world';
 import { gatherSystem } from './gather';
 import { movementSystem } from './movement';
 
 const DT = 1 / 20;
 
 // Mirrors what cleanupDead/releaseStampedResource do for a destroyed supplyDepot:
-// nil the back-pointer on the surviving mineralNode, mark dead, delete from entity map.
-// (cleanupDead also re-stamps occupancy; not needed for these unit tests.)
+// nil the back-pointer on the surviving mineralNode, mark dead, delete from
+// entity map. (cleanupDead also re-stamps occupancy; not needed for these unit
+// tests.) Phase 54: routes through removeEntity so the spatial-grid hook fires.
 function killDepot(world: World, depot: Entity, node: Entity): void {
   node.depotId = null;
   depot.dead = true;
-  world.entities.delete(depot.id);
+  removeEntity(world, depot.id);
 }
 
 function spawnNodeWithDepot(

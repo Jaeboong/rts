@@ -3,7 +3,7 @@ import { panBy, screenToWorld } from '../game/camera';
 import {
   eraseAtCell,
   isInBounds,
-  paintTile,
+  paintBrush,
   placeSelectedEntity,
   type EditorState,
   type HoverCell,
@@ -32,7 +32,7 @@ export function setupEditorInput(
 
   function applyPrimary(cell: HoverCell): void {
     if (state.tool === 'paint') {
-      paintTile(state, cell.cellX, cell.cellY);
+      paintBrush(state, cell.cellX, cell.cellY);
       onChange();
       return;
     }
@@ -69,7 +69,7 @@ export function setupEditorInput(
     const cell = updateHover(event);
     if (!cell) return;
     if (draggingPaint) {
-      paintTile(state, cell.cellX, cell.cellY);
+      paintBrush(state, cell.cellX, cell.cellY);
       onChange();
     } else if (draggingErase) {
       applyErase(cell);

@@ -1,6 +1,7 @@
 import type { Entity, Vec2 } from '../../types';
 import { findPath } from '../pathfinding';
 import { inBounds, isCellBlocked, pxToCell, type World } from '../world';
+import { updateEntityInGrid } from './spatial-grid';
 
 const REPATH_INTERVAL = 0.5;
 const repathTimer = new Map<number, number>();
@@ -9,13 +10,21 @@ export function movementSystem(world: World, dt: number): void {
   for (const e of world.entities.values()) {
     if (!isUnit(e)) continue;
     if (!e.path || e.path.length === 0) continue;
-    if (!e.speed) continue;
+    // Phase 58: groupSpeed overrides native speed for convoy moves. Stamped by
+    // issueRightClick / issueAttackModeClick on group ground commands (≥2 units)
+    // so the formation stays cohesive at the slowest member's pace.
+    const speed = e.groupSpeed ?? e.speed;
+    if (!speed) continue;
     // Tanks are rooted while their fire animation is playing. A fresh user
     // command resets attackEffectMs (see commands.ts) so move-during-fire works
     // by overriding the lock rather than skipping it.
     if ((e.kind === 'tank' || e.kind === 'tank-light') && (e.attackEffectMs ?? 0) > 0) continue;
+    // Phase 56-A: in attackRange of a live target → don't walk, let combat fire.
+    // combatHold is set/cleared by combatSystem at the bottom of its per-entity pass.
+    if (e.combatHold) continue;
 
-    let remaining = e.speed * dt;
+    let remaining = speed * dt;
+    let moved = false;
     while (remaining > 0 && e.path.length > 0) {
       const wp = e.path[0];
       const dx = wp.x - e.pos.x;
@@ -30,12 +39,18 @@ export function movementSystem(world: World, dt: number): void {
         e.pos.y = wp.y;
         e.path.shift();
         remaining -= dist;
+        moved = true;
       } else {
         e.pos.x += (dx / dist) * remaining;
         e.pos.y += (dy / dist) * remaining;
         remaining = 0;
+        moved = true;
       }
     }
+    // Phase 54: update broad-phase index only when the unit actually shifted
+    // pixels this tick. updateEntityInGrid is itself short-circuit on a stable
+    // bucket-key set, so a sub-bucket move costs only the AABB compare.
+    if (moved) updateEntityInGrid(world, e);
   }
   // tick repath timers
   for (const [id, t] of repathTimer) {
@@ -131,6 +146,13 @@ export function shouldRepath(id: number): boolean {
 // Test hook: clear shared repath throttle state between scenarios.
 export function resetRepathTimers(): void {
   repathTimer.clear();
+}
+
+// Drop one unit's repath cooldown — user-issued commands skip the throttle so
+// rapid right-clicks feel instant. Auto-systems (combat re-target, tactical)
+// stay throttled to bound their A* spam.
+export function clearRepathTimer(id: number): void {
+  repathTimer.delete(id);
 }
 
 function isUnit(e: Entity): boolean {

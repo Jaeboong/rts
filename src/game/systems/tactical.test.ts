@@ -285,6 +285,34 @@ describe('tactical: hold line during attackMove', () => {
     // No-op: single unit has no formation to hold.
     expect(solo.attackTargetId).toBe(enemy.id);
   });
+
+  it('Phase 56-C: hold-line trigger clears attackTargetId but PRESERVES path', () => {
+    // Regression: hold-line previously nulled both attackTargetId AND path.
+    // Path-null forces driveCommands to re-request toward cmd.target each tick,
+    // costing a worst-case 30ms cap-fire A*. 56-C: keep path, drop only the
+    // chase target.
+    const w = createWorld();
+    // Group of 4 marines clumped → centroid near them.
+    for (let i = 0; i < 4; i++) {
+      const m = spawnUnit(w, 'marine', 'player', cellToPx(20 + i, 20));
+      m.command = { type: 'attackMove', target: cellToPx(50, 20) };
+    }
+    const straggler = spawnUnit(w, 'marine', 'player', cellToPx(45, 20));
+    straggler.command = { type: 'attackMove', target: cellToPx(50, 20) };
+    const enemy = spawnUnit(w, 'enemyDummy', 'enemy', cellToPx(60, 20));
+    straggler.attackTargetId = enemy.id;
+    // Stub a pre-existing path (e.g. one built by combat last tick).
+    const stubPath = [cellToPx(60, 20)];
+    straggler.path = stubPath;
+    straggler.pathTargetCell = { x: 60, y: 20 };
+
+    tacticalSystem(w);
+
+    // Leash trips: chase target dropped...
+    expect(straggler.attackTargetId).toBeNull();
+    // ...but path is preserved (no forced re-request through driveCommands).
+    expect(straggler.path).toBe(stubPath);
+  });
 });
 
 describe('tactical: integration with combat', () => {

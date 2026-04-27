@@ -1,6 +1,6 @@
 import type { Entity, EntityId, EntityKind, Vec2 } from '../../types';
 import { isCellBlocked, pxToCell, type World } from '../world';
-import { queryRadius, rebuildSpatialGrid } from './spatial-grid';
+import { queryRadius, updateEntityInGrid } from './spatial-grid';
 
 const UNIT_KINDS: ReadonlySet<EntityKind> = new Set<EntityKind>([
   'worker',
@@ -33,15 +33,21 @@ function isCollisionParticipant(e: Entity): boolean {
   return UNIT_KINDS.has(e.kind) && !e.dead && e.radius !== undefined;
 }
 
-// Workers in any active gather sub-state are "solid": they don't move from
-// collision, but still push other (non-exempt) units the full overlap.
+// Phase 59: moving non-medic units are rigid — they push others but resist
+// being pushed off their path. Medic is the explicit exception (always
+// kickable) so non-medic units can shove medics out of their way. Workers
+// in any active gather sub-state remain solid (existing rule).
 function isExempt(e: Entity): boolean {
-  return e.kind === 'worker' && e.gatherSubState !== undefined;
+  if (e.kind === 'medic') return false;
+  if (e.kind === 'worker' && e.gatherSubState !== undefined) return true;
+  if (e.path && e.path.length > 0) return true;
+  return false;
 }
 
 export function runCollisionSystem(world: World): void {
-  // Authoritative rebuild — positions changed in movementSystem this tick.
-  rebuildSpatialGrid(world);
+  // Phase 54: no rebuild — movementSystem ran first and called updateEntityInGrid
+  // for every unit that moved. The grid is incrementally fresh; broad-phase
+  // queries below see post-movement positions.
 
   const units: Entity[] = [];
   for (const e of world.entities.values()) {
@@ -137,5 +143,9 @@ export function runCollisionSystem(world: World): void {
     if (isCellBlocked(world, cell.x, cell.y)) continue;
     u.pos.x = newX;
     u.pos.y = newY;
+    // Phase 54: separation can push a unit across a bucket boundary, so the
+    // grid must reflect the post-displacement position before combatSystem
+    // (which queries the grid next) runs.
+    updateEntityInGrid(world, u);
   }
 }

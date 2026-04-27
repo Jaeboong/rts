@@ -7,13 +7,10 @@ import type { World } from '../world';
 // per-call allocation on the hot path (medic runs every tick).
 const healCandidates: EntityId[] = [];
 
-// Phase 49: medic now heals all armed friendlies (marine + tank + tank-light),
-// not just marines. Workers and other medics are excluded — workers self-heal
-// at the depot, medics shouldn't queue up to heal each other in formation.
+// Phase 54-fix: medic heals marines only. Tank/tank-light removed because
+// medic can't keep up + animation isn't satisfying. Workers self-heal at depot.
 const HEAL_TARGET_KINDS: ReadonlySet<EntityKind> = new Set<EntityKind>([
   'marine',
-  'tank',
-  'tank-light',
 ]);
 
 // Hysteresis around the marine: don't path while inside leashMin; repath when outside leashMax.

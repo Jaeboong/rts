@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CELL } from '../types';
-import { findPath } from './pathfinding';
+import { FIND_PATH_MAX_VISIT, findPath, findPathStats } from './pathfinding';
 import { createWorld, setOccupancy } from './world';
 
 describe('A* pathfinding', () => {
@@ -62,5 +62,48 @@ describe('A* pathfinding', () => {
     expect(blocked).not.toBeNull(); // goal cell allowed even if blocked
     const ignored = findPath(w, 0, 0, 5, 5, 42);
     expect(ignored).not.toBeNull();
+  });
+
+  it('caps visitedCount and fails fast on a globally unreachable goal', () => {
+    // Goal sealed off by an 8-cell ring of occupancy on an otherwise-open
+    // 256² grid. Without the cap, A* exhausts the whole reachable region
+    // (~80k pops, ~70ms measured); with the cap, it must abort exactly at
+    // FIND_PATH_MAX_VISIT + 1 (the iteration that trips the bound).
+    const w = createWorld();
+    setOccupancy(w, 99, 99, 1, 1, 1);
+    setOccupancy(w, 100, 99, 1, 1, 1);
+    setOccupancy(w, 101, 99, 1, 1, 1);
+    setOccupancy(w, 99, 100, 1, 1, 1);
+    setOccupancy(w, 101, 100, 1, 1, 1);
+    setOccupancy(w, 99, 101, 1, 1, 1);
+    setOccupancy(w, 100, 101, 1, 1, 1);
+    setOccupancy(w, 101, 101, 1, 1, 1);
+    const path = findPath(w, 0, 0, 100, 100);
+    expect(path).toBeNull();
+    expect(findPathStats.lastSucceeded).toBe(false);
+    // Exact equality: this scenario is large enough to definitely trip the
+    // cap, so we assert the cap actually fired (not just "didn't exceed it").
+    expect(findPathStats.lastVisited).toBe(FIND_PATH_MAX_VISIT + 1);
+  });
+
+  it('honors cap contract on a small isolated start region', () => {
+    // Start cell is fully walled in by 8 occupied neighbors; A* fails after
+    // popping just the start cell and finding zero open neighbors. Validates
+    // the cap is a ceiling, not a floor — fast unreachable cases stay fast.
+    const w = createWorld();
+    setOccupancy(w, 9, 9, 1, 1, 1);
+    setOccupancy(w, 10, 9, 1, 1, 1);
+    setOccupancy(w, 11, 9, 1, 1, 1);
+    setOccupancy(w, 9, 10, 1, 1, 1);
+    setOccupancy(w, 11, 10, 1, 1, 1);
+    setOccupancy(w, 9, 11, 1, 1, 1);
+    setOccupancy(w, 10, 11, 1, 1, 1);
+    setOccupancy(w, 11, 11, 1, 1, 1);
+    const path = findPath(w, 10, 10, 200, 200);
+    expect(path).toBeNull();
+    expect(findPathStats.lastSucceeded).toBe(false);
+    expect(findPathStats.lastVisited).toBeLessThanOrEqual(
+      FIND_PATH_MAX_VISIT + 1,
+    );
   });
 });

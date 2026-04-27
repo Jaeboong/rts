@@ -65582,13 +65582,13 @@
       "kind": "mineralNode",
       "cellX": 110,
       "cellY": 123,
-      "remaining": 1500
+      "remaining": 7500
     },
     {
       "kind": "mineralNode",
       "cellX": 102,
       "cellY": 123,
-      "remaining": 1500
+      "remaining": 7500
     },
     {
       "kind": "gasGeyser",
@@ -65599,13 +65599,13 @@
       "kind": "mineralNode",
       "cellX": 107,
       "cellY": 13,
-      "remaining": 1500
+      "remaining": 7500
     },
     {
       "kind": "mineralNode",
       "cellX": 114,
       "cellY": 16,
-      "remaining": 1500
+      "remaining": 7500
     },
     {
       "kind": "gasGeyser",
@@ -65621,13 +65621,13 @@
       "kind": "mineralNode",
       "cellX": 7,
       "cellY": 92,
-      "remaining": 1500
+      "remaining": 7500
     },
     {
       "kind": "mineralNode",
       "cellX": 10,
       "cellY": 85,
-      "remaining": 1500
+      "remaining": 7500
     }
   ]
 }
