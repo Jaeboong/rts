@@ -137,7 +137,7 @@ function opponentPanel(s: LobbyState, a: LobbyActions, busy: boolean): HTMLEleme
     onClick: () => a.change(setFast(cfg, !cfg.fast)),
   },
     el('span', {}, el('div', { className: 'lb-name' }, 'Fast mode'),
-      el('div', { className: 'lb-hint' }, fastOk ? 'Up to 2.5× faster output at premium price' : 'Available on Opus 5.5 and Fable 5.2 only')),
+      el('div', { className: 'lb-hint' }, fastOk ? 'Up to 2.5× faster output · API credits only, not on subscription login' : 'Opus 5.5 and Fable 5.2 only · API credits only')),
     el('span', { className: 'lb-switch', attrs: { 'aria-hidden': 'true' } }),
   );
   return panel('02', 'Opposing Commander', providers,
