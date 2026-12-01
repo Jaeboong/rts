@@ -2,6 +2,7 @@ import { attachInspector } from '../game/players/inspector-broadcast';
 import {
   createMultiAgentPlayer,
   type MultiAgentRoles,
+  type RoleLlmConfig,
 } from '../game/players/multi-agent-factory';
 import type { MultiAgentPlayer } from '../game/players/multi-agent-player';
 import { NanoclawPlayer } from '../game/players/nanoclaw-player';
@@ -10,7 +11,8 @@ import { ScriptedAI } from '../game/players/scripted-ai';
 import type { Player } from '../game/players/types';
 import type { World } from '../game/world';
 
-import { toLlmCallOptions, type MatchConfig } from './match-config';
+import { toLlmCallOptions, toRoleCallOptions, type MatchConfig } from './match-config';
+import { AGENT_ROLES, type AgentRole } from './team-config';
 
 export function createEnemyPlayer(cfg: MatchConfig, world: World): Player {
   switch (cfg.provider) {
@@ -23,38 +25,30 @@ export function createEnemyPlayer(cfg: MatchConfig, world: World): Player {
   }
 }
 
-// VITE_CLAUDE_AGENTS='multi' selects the Commander + Production + Combat
-// pipeline over Nanoclaw; each call is a fresh, tool-less request, so context
-// does not accumulate. Otherwise the single conversational NanoclawPlayer.
+// Lobby "3-agent team": Commander + Production + Combat, each with its own
+// model and effort. Claude calls are fresh, tool-less Nanoclaw requests, so
+// context does not accumulate. "Single agent" keeps one conversational player.
 function createClaudePlayer(cfg: MatchConfig): Player {
-  if (import.meta.env.VITE_CLAUDE_AGENTS !== 'multi') {
+  if (cfg.agentMode !== 'team') {
     return new NanoclawPlayer('enemy', { intervalMs: cfg.aiIntervalMs, llm: toLlmCallOptions(cfg) });
   }
-  // The lobby has one effort setting; leaving it out keeps each role's own
-  // effort until the lobby offers per-role choices.
-  const { model, fast } = toLlmCallOptions(cfg);
-  const llm = { model, fast };
-  return withInspector(
-    createMultiAgentPlayer('enemy', 'nanoclaw', roles({ llm })),
-    'claude',
-  );
+  return withInspector(createMultiAgentPlayer('enemy', 'nanoclaw', teamRoles(cfg)), 'claude');
 }
 
 function createCodexPlayer(cfg: MatchConfig): Player {
-  const upstreamModel = cfg.modelId ?? undefined;
-  // VITE_OPENCLAW_AGENTS='multi' selects the Commander + Production + Combat
-  // pipeline; otherwise the single-agent OpenClawPlayer.
-  if (import.meta.env.VITE_OPENCLAW_AGENTS !== 'multi') {
-    return new OpenClawPlayer('enemy', { intervalMs: cfg.aiIntervalMs, upstreamModel });
+  if (cfg.agentMode !== 'team') {
+    return new OpenClawPlayer('enemy', { intervalMs: cfg.aiIntervalMs, upstreamModel: cfg.modelId ?? undefined });
   }
-  return withInspector(
-    createMultiAgentPlayer('enemy', 'openclaw', roles({ upstreamModel })),
-    'codex',
-  );
+  return withInspector(createMultiAgentPlayer('enemy', 'openclaw', teamRoles(cfg)), 'codex');
 }
 
-function roles(same: NonNullable<MultiAgentRoles['commander']>): MultiAgentRoles {
-  return { commander: same, production: same, combat: same };
+export function teamRoles(cfg: MatchConfig): MultiAgentRoles {
+  const opts = toRoleCallOptions(cfg);
+  const out: Partial<Record<AgentRole, RoleLlmConfig>> = {};
+  for (const role of AGENT_ROLES) {
+    out[role] = cfg.provider === 'codex' ? { upstreamModel: opts[role].model } : { llm: opts[role] };
+  }
+  return out;
 }
 
 function withInspector(player: MultiAgentPlayer, label: string): MultiAgentPlayer {

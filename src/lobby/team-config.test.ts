@@ -62,3 +62,20 @@ describe('team config', () => {
     expect(describeOpponent(team)).toBe('Claude team · Cmd Opus 5.5/high · Prod Sonnet 5.5/medium · Cbt Haiku 5.5/low');
   });
 });
+
+describe('teamRoles', () => {
+  it('maps Claude roles to per-role Nanoclaw options', async () => {
+    const { teamRoles } = await import('./enemy-factory');
+    expect(teamRoles(team)).toEqual({
+      commander: { llm: { model: 'claude-opus-5-5', effort: 'high' } },
+      production: { llm: { model: 'claude-sonnet-5-5', effort: 'medium' } },
+      combat: { llm: { model: 'claude-haiku-5-5', effort: 'low' } },
+    });
+  });
+
+  it('maps Codex roles to per-role upstream models', async () => {
+    const { teamRoles } = await import('./enemy-factory');
+    const codex = selectProvider(team, 'codex');
+    expect(teamRoles(codex).combat).toEqual({ upstreamModel: 'openai-codex/gpt-5.4' });
+  });
+});
