@@ -8,6 +8,8 @@ import {
 } from './model-catalog';
 import type { LlmCallOptions } from '../game/players/llm-options';
 
+import { AGENT_ROLES, defaultTeamFor, normalizeTeam, type AgentMode, type AgentRole, type TeamConfig } from './team-config';
+
 export type Faction = 'allies' | 'axis';
 export type StartingResources = 'low' | 'standard' | 'high';
 export type GameSpeed = 1 | 2 | 4;
@@ -27,6 +29,8 @@ export interface MatchConfig {
   readonly startingResources: StartingResources;
   readonly gameSpeed: GameSpeed;
   readonly aiIntervalMs: AiIntervalMs;
+  readonly agentMode: AgentMode;
+  readonly team: TeamConfig;
 }
 
 export const STARTING_RESOURCES: Record<StartingResources, { readonly minerals: number; readonly gas: number }> = {
@@ -45,6 +49,8 @@ export const DEFAULT_MATCH_CONFIG: MatchConfig = {
   startingResources: 'standard',
   gameSpeed: 1,
   aiIntervalMs: 5000,
+  agentMode: 'single',
+  team: defaultTeamFor('claude'),
 };
 
 function modelDefaults(model: ModelOption | undefined): Pick<MatchConfig, 'modelId' | 'effort' | 'fast'> {
@@ -54,7 +60,13 @@ function modelDefaults(model: ModelOption | undefined): Pick<MatchConfig, 'model
 
 export function selectProvider(cfg: MatchConfig, provider: Provider): MatchConfig {
   if (cfg.provider === provider) return cfg;
-  return { ...cfg, provider, ...modelDefaults(defaultModelFor(provider)) };
+  return {
+    ...cfg,
+    provider,
+    ...modelDefaults(defaultModelFor(provider)),
+    agentMode: provider === 'scripted' ? 'single' : cfg.agentMode,
+    team: defaultTeamFor(provider),
+  };
 }
 
 export function selectModel(cfg: MatchConfig, modelId: string): MatchConfig {
@@ -70,10 +82,26 @@ export function selectEffort(cfg: MatchConfig, effort: Effort): MatchConfig {
   return { ...cfg, effort };
 }
 
+export function fastAvailable(cfg: MatchConfig): boolean {
+  if (cfg.provider === 'scripted') return false;
+  if (cfg.agentMode === 'team') return AGENT_ROLES.some((r) => findModel(cfg.team[r].modelId)?.supportsFast === true);
+  return cfg.modelId !== null && findModel(cfg.modelId)?.supportsFast === true;
+}
+
 export function setFast(cfg: MatchConfig, fast: boolean): MatchConfig {
-  const model = cfg.modelId === null ? undefined : findModel(cfg.modelId);
-  if (fast && !model?.supportsFast) return cfg;
+  if (fast && !fastAvailable(cfg)) return cfg;
   return { ...cfg, fast };
+}
+
+export function setAgentMode(cfg: MatchConfig, agentMode: AgentMode): MatchConfig {
+  if (cfg.provider === 'scripted' && agentMode === 'team') return cfg;
+  const next = { ...cfg, agentMode };
+  return { ...next, fast: next.fast && fastAvailable(next) };
+}
+
+export function setTeam(cfg: MatchConfig, team: TeamConfig): MatchConfig {
+  const next = { ...cfg, team };
+  return { ...next, fast: next.fast && fastAvailable(next) };
 }
 
 function pick<T>(value: unknown, allowed: readonly T[], fallback: T): T {
@@ -97,6 +125,8 @@ export function normalizeMatchConfig(raw: unknown, mapKeys: readonly string[] = 
     startingResources: pick<StartingResources>(r.startingResources, ['low', 'standard', 'high'], d.startingResources),
     gameSpeed: pick<GameSpeed>(r.gameSpeed, [1, 2, 4], d.gameSpeed),
     aiIntervalMs: pick<AiIntervalMs>(r.aiIntervalMs, AI_INTERVAL_CHOICES_MS, d.aiIntervalMs),
+    agentMode: provider === 'scripted' ? 'single' : pick<AgentMode>(r.agentMode, ['single', 'team'], d.agentMode),
+    team: normalizeTeam(r.team, provider),
   };
   if (typeof r.modelId === 'string') cfg = selectModel(cfg, r.modelId);
   const effort = pick<Effort | null>(r.effort, EFFORT_LEVELS, null);
@@ -114,8 +144,36 @@ export function toLlmCallOptions(cfg: MatchConfig): LlmCallOptions {
   };
 }
 
+export function toRoleCallOptions(cfg: MatchConfig): Readonly<Record<AgentRole, LlmCallOptions>> {
+  const out: Partial<Record<AgentRole, LlmCallOptions>> = {};
+  for (const role of AGENT_ROLES) {
+    const r = cfg.team[role];
+    const model = findModel(r.modelId);
+    out[role] = {
+      model: r.modelId,
+      ...(r.effort !== null ? { effort: r.effort } : {}),
+      ...(cfg.fast && model?.supportsFast ? { fast: true } : {}),
+    };
+  }
+  return { commander: out.commander ?? {}, production: out.production ?? {}, combat: out.combat ?? {} };
+}
+
+const ROLE_SHORT: Record<AgentRole, string> = { commander: 'Cmd', production: 'Prod', combat: 'Cbt' };
+
+function shortModel(id: string): string {
+  return findModel(id)?.label ?? id;
+}
+
 export function describeOpponent(cfg: MatchConfig): string {
   if (cfg.provider === 'scripted') return 'Scripted AI';
+  if (cfg.agentMode === 'team') {
+    const name = cfg.provider === 'claude' ? 'Claude team' : 'Codex team';
+    const roles = AGENT_ROLES.map((role) => {
+      const r = cfg.team[role];
+      return `${ROLE_SHORT[role]} ${shortModel(r.modelId)}${r.effort ? `/${r.effort}` : ''}`;
+    });
+    return [name, ...roles].join(' · ');
+  }
   const model = cfg.modelId === null ? undefined : findModel(cfg.modelId);
   const name = `${cfg.provider === 'claude' ? 'Claude' : 'Codex'} ${model?.label ?? 'default'}`;
   const parts = [name];

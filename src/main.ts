@@ -23,8 +23,10 @@ import type { EditorEntity } from './editor/editor-state';
 import { createEnemyPlayer } from './lobby/enemy-factory';
 import { startBackend } from './lobby/backend';
 import { mountLobby } from './lobby/lobby-controller';
-import { DEFAULT_MATCH_CONFIG, selectProvider, STARTING_RESOURCES, type MatchConfig } from './lobby/match-config';
+import { DEFAULT_MAP, DEFAULT_MATCH_CONFIG, selectProvider, STARTING_RESOURCES, type MatchConfig } from './lobby/match-config';
 import type { Provider } from './lobby/model-catalog';
+import { previewFromEditorMap, previewFromWorld } from './lobby/map-preview-source';
+import type { MapPreview } from './lobby/map-thumbnail';
 import { loadSprites } from './render/sprites';
 import { CELL, type Entity } from './types';
 
@@ -409,6 +411,15 @@ Promise.all([loadSprites(), loadAutotileSheet()])
       return list;
     };
 
+    // Snapshot the default preset before any custom map can replace the world.
+    const defaultPreview = previewFromWorld(world);
+    const loadMapPreview = async (key: string): Promise<MapPreview | null> => {
+      if (key === DEFAULT_MAP) return defaultPreview;
+      const res = await fetch(`/maps/${encodeURIComponent(key)}.json`);
+      if (!res.ok) return null;
+      return previewFromEditorMap(deserializeEditorMap(await res.text()));
+    };
+
     const applyMatch = (cfg: MatchConfig): void => {
       matchConfig = cfg;
       const res = STARTING_RESOURCES[cfg.startingResources];
@@ -428,6 +439,7 @@ Promise.all([loadSprites(), loadAutotileSheet()])
         app,
         {
           fetchMaps: fetchMapList,
+          loadMapPreview,
           loadCustomMap: startCustomMap,
           startBackend,
           applyMatch,
