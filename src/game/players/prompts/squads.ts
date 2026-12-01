@@ -31,20 +31,74 @@ interface Cluster {
 
 // Spatial squads: units whose 8-cell buckets touch form one cluster. Bounded
 // to MAX_SQUADS by folding the smallest cluster into its nearest neighbour.
+// With a tracker, a squad keeps its label across calls as long as most of its
+// members stay together; without one, labels follow size order.
 export function buildSquads(
   units: readonly ViewEntity[],
   hostiles: readonly ViewEntity[],
   cellPx: number,
   labels: string,
+  tracker?: SquadTracker,
 ): readonly Squad[] {
   const clusters = clusterUnits(units, cellPx);
   while (clusters.length > MAX_SQUADS) foldSmallest(clusters, cellPx);
   clusters.sort((a, b) => b.units.length - a.units.length || minId(a) - minId(b));
-  return clusters.map((c, i) => toSquad(c, hostiles, cellPx, labelAt(labels, i)));
+  const names = tracker
+    ? tracker.assign(clusters.map((c) => c.units.map((u) => u.id)))
+    : clusters.map((_, i) => labelAt(labels, i));
+  return clusters
+    .map((c, i) => toSquad(c, hostiles, cellPx, names[i]))
+    .sort((a, b) => a.label.localeCompare(b.label));
 }
 
 function labelAt(labels: string, i: number): string {
   return i < labels.length ? labels[i] : `${labels[labels.length - 1]}${i}`;
+}
+
+// Remembers which label each unit last carried so labels survive regrouping.
+export class SquadTracker {
+  private readonly labels: string;
+  private labelOf = new Map<number, string>();
+
+  constructor(labels: string) {
+    this.labels = labels;
+  }
+
+  // `clusters` must be ordered largest first: bigger groups get first claim on
+  // a contested label. Returns one label per cluster, in the same order.
+  assign(clusters: readonly (readonly number[])[]): string[] {
+    const used = new Set<string>();
+    const out: (string | null)[] = clusters.map((ids) => {
+      const votes = new Map<string, number>();
+      for (const id of ids) {
+        const prev = this.labelOf.get(id);
+        if (prev !== undefined && !used.has(prev)) votes.set(prev, (votes.get(prev) ?? 0) + 1);
+      }
+      let best: string | null = null;
+      let bestVotes = 0;
+      for (const [label, n] of votes) {
+        if (n > bestVotes || (n === bestVotes && best !== null && label < best)) {
+          best = label;
+          bestVotes = n;
+        }
+      }
+      if (best !== null) used.add(best);
+      return best;
+    });
+    let next = 0;
+    const final = out.map((label) => {
+      if (label !== null) return label;
+      while (used.has(labelAt(this.labels, next))) next++;
+      const fresh = labelAt(this.labels, next);
+      used.add(fresh);
+      return fresh;
+    });
+    this.labelOf = new Map();
+    clusters.forEach((ids, i) => {
+      for (const id of ids) this.labelOf.set(id, final[i]);
+    });
+    return final;
+  }
 }
 
 function minId(c: Cluster): number {

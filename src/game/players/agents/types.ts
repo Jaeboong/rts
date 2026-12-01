@@ -45,6 +45,15 @@ export type HarassTarget =
   | { readonly type: 'pos'; readonly pos: { readonly x: number; readonly y: number } }
   | { readonly type: 'id'; readonly targetId: EntityId };
 
+export type ArmyUnitKind = 'marine' | 'medic' | 'tank-light' | 'tank';
+
+/**
+ * Unit counts the army should reach before an ordered attack goes in.
+ * Production fills the shortfall first; the combat layer holds the push until
+ * every listed kind is at or above its number.
+ */
+export type ArmyGoal = Readonly<Partial<Record<ArmyUnitKind, number>>>;
+
 export interface Directive {
   readonly armyTarget: ArmyTarget;
   readonly expansionPriority: ExpansionPriority;
@@ -69,6 +78,7 @@ export interface Directive {
    * Phase 68-B — optional harass directive. See HarassTarget jsdoc above.
    */
   readonly harassTarget?: HarassTarget;
+  readonly armyGoal?: ArmyGoal;
 }
 
 export const DEFAULT_DIRECTIVE: Directive = {

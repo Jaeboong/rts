@@ -3,7 +3,7 @@ import type { Directive } from '../agents/types';
 import type { GameView, ViewEntity } from '../types';
 
 import { groupBases, hostilesNear } from './bases';
-import { appendFeedback, resolveArmyTarget, unitsWithin } from './common';
+import { appendFeedback, resolveArmyTarget } from './common';
 import {
   MILITARY_KINDS,
   centerCell,
@@ -14,15 +14,20 @@ import {
   pxToCell,
 } from './geometry';
 import { formatLossLine, type LossSummary } from './loss-window';
-import { buildSquads, type Squad } from './squads';
+import { musterState } from './muster';
+import { buildSquads, type Squad, type SquadTracker } from './squads';
 
-export const STAGING_ARRIVED_PCT = 70;
-const STAGING_RADIUS_CELLS = 10;
 const ARRIVED_CELLS = 5;
 
 export interface CombatPromptInput {
   readonly recent?: LossSummary;
   readonly feedback?: readonly string[];
+  /** Keeps squad labels stable across calls. */
+  readonly tracker?: SquadTracker;
+  /** The push for the current target was already let through; do not hold it again. */
+  readonly pushReleased?: boolean;
+  /** Units the engine runs as a harass detachment; hidden from the squad list. */
+  readonly harassIds?: ReadonlySet<number>;
 }
 
 export interface CombatPrompt {
@@ -40,17 +45,20 @@ export function buildCombatPrompt(
   input: CombatPromptInput = {},
 ): CombatPrompt {
   const cellPx = view.mapInfo.cellPx;
-  const myArmy = view.myEntities.filter((e) => MILITARY_KINDS.has(e.kind));
+  const allArmy = view.myEntities.filter((e) => MILITARY_KINDS.has(e.kind));
+  const harassIds = input.harassIds ?? new Set<number>();
+  const myArmy = allArmy.filter((e) => !harassIds.has(e.id));
+  const detachment = allArmy.filter((e) => harassIds.has(e.id));
   const enemyArmy = view.visibleEnemies.filter(
     (e) => MILITARY_KINDS.has(e.kind) || e.kind === 'enemyDummy',
   );
-  const squads = buildSquads(myArmy, enemyArmy, cellPx, 'ABCDEFGH');
+  const squads = buildSquads(myArmy, enemyArmy, cellPx, 'ABCDEFGH', input.tracker);
   const enemyGroups = buildSquads(enemyArmy, myArmy, cellPx, 'abcdefgh');
   const mine = groupBases(view.myEntities, cellPx, 'B');
   const theirs = groupBases(view.visibleEnemies, cellPx, 'E');
 
   const lines: string[] = [`Time ${formatClock(view.tick)} | ${formatRanges(cellPx)}`];
-  appendOrders(lines, view, directive, myArmy);
+  appendOrders(lines, view, directive, input.pushReleased === true, detachment);
   lines.push('');
 
   lines.push('My squads:');
@@ -102,7 +110,8 @@ function appendOrders(
   lines: string[],
   view: GameView,
   d: Directive,
-  myArmy: readonly ViewEntity[],
+  pushReleased: boolean,
+  detachment: readonly ViewEntity[],
 ): void {
   const cellPx = view.mapInfo.cellPx;
   if (d.setAtTick === -1) {
@@ -110,26 +119,26 @@ function appendOrders(
     return;
   }
   lines.push(`Orders: ${resolveArmyTarget(d.armyTarget, view).text} | posture ${d.defensePosture}`);
-  if (d.stagingPos) {
-    const cell = pxToCell(d.stagingPos, cellPx);
-    const there = unitsWithin(myArmy, cell, STAGING_RADIUS_CELLS, cellPx);
-    const pct = myArmy.length > 0 ? Math.round((there / myArmy.length) * 100) : 0;
-    const verdict = pct >= STAGING_ARRIVED_PCT ? 'READY: push to the target' : 'HOLD: keep gathering here';
-    lines.push(
-      `  staging ${fmtCell(cell)}: ${there}/${myArmy.length} gathered (${pct}%) -> ${verdict}`,
-    );
+  const muster = musterState(view, d);
+  if (muster.targetCell !== null && muster.lines.length > 0) {
+    for (const line of muster.lines) lines.push(`  ${line}`);
+    if (pushReleased || muster.ready) {
+      lines.push('  -> GO: the push is released, send squads to the target');
+    } else {
+      lines.push(
+        `  -> HOLD: gather at ${muster.holdCell ? fmtCell(muster.holdCell) : 'your base'}; the engine keeps orders away from the target until this clears`,
+      );
+    }
   }
   if (d.harassTarget) {
-    const h = d.harassTarget;
-    if (h.type === 'pos') {
-      lines.push(`  harass: send a small fast detachment to ${fmtCell(pxToCell(h.pos, cellPx))}`);
-    } else {
-      const e = view.visibleEnemies.find((x) => x.id === h.targetId);
+    if (detachment.length > 0) {
+      const sx = detachment.reduce((n, u) => n + u.pos.x, 0) / detachment.length;
+      const sy = detachment.reduce((n, u) => n + u.pos.y, 0) / detachment.length;
       lines.push(
-        e
-          ? `  harass: send a small fast detachment at ${e.kind} #${e.id} ${fmtCell(centerCell(e, cellPx))}`
-          : `  harass: target #${h.targetId} is destroyed, skip`,
+        `  harass: the engine runs a detachment of ${detachment.length} near ${fmtCell(pxToCell({ x: sx, y: sy }, cellPx))}; it is not in your squads`,
       );
+    } else {
+      lines.push('  harass: the engine will detach a few fast units when it can');
     }
   }
   if (d.notes) lines.push(`  note: ${d.notes}`);

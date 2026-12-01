@@ -4,7 +4,9 @@ import type { GameView } from '../types';
 
 import { asCellPair, extractJson, isRecord } from './json-extract';
 import type {
+  ArmyGoal,
   ArmyTarget,
+  ArmyUnitKind,
   DefensePosture,
   Directive,
   ExpansionPriority,
@@ -13,6 +15,8 @@ import type {
 } from './types';
 
 const NOTES_MAX_CHARS = 80;
+const ARMY_GOAL_MAX = 300;
+const ARMY_UNIT_KINDS: readonly ArmyUnitKind[] = ['marine', 'medic', 'tank-light', 'tank'];
 const EXPANSION_PRIORITIES = new Set<string>(['now', 'soon', 'hold']);
 const PRODUCTION_FOCI = new Set<string>([
   'marine_mass',
@@ -119,6 +123,7 @@ export function parseDirective(
     warnings.push('staging dropped: must be "stagingCell": [cellX, cellY] inside the map');
   }
   const harassTarget = parseHarass(candidate, cellPx, view, warnings);
+  const armyGoal = parseArmyGoal(candidate.armyGoal, warnings);
 
   const directive: Directive = {
     armyTarget,
@@ -130,8 +135,27 @@ export function parseDirective(
     ...(buildHub !== undefined ? { buildHub } : {}),
     ...(stagingPos !== undefined ? { stagingPos } : {}),
     ...(harassTarget !== undefined ? { harassTarget } : {}),
+    ...(armyGoal !== undefined ? { armyGoal } : {}),
   };
   return { directive, warnings };
+}
+
+function parseArmyGoal(raw: unknown, warnings: string[]): ArmyGoal | undefined {
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) {
+    warnings.push('armyGoal dropped: must be an object like {"tank": 8, "marine": 20}');
+    return undefined;
+  }
+  const out: Partial<Record<ArmyUnitKind, number>> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const kind = ARMY_UNIT_KINDS.find((k) => k === key);
+    if (kind === undefined || typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+      warnings.push(`armyGoal.${key} dropped: use marine/medic/tank-light/tank with a positive integer`);
+      continue;
+    }
+    out[kind] = Math.min(value, ARMY_GOAL_MAX);
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function gasStarved(view: GameView): boolean {

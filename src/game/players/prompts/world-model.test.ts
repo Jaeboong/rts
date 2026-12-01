@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { countKind, groupBases, hostilesNear } from './bases';
 import { expansionSites, findBuildSites, unclaimedInReach } from './sites';
-import { buildSquads } from './squads';
+import { SquadTracker, buildSquads } from './squads';
 import { CELL_PX, building, makeView, probeFor, resetIds, unit } from './test-fixtures';
 
 beforeEach(() => resetIds());
@@ -58,6 +58,35 @@ describe('buildSquads', () => {
     const squads = buildSquads(scattered, [], CELL_PX, 'ABCDEFGH');
     expect(squads.length).toBeLessThanOrEqual(8);
     expect(squads.reduce((n, s) => n + s.unitIds.length, 0)).toBe(12);
+  });
+});
+
+describe('SquadTracker', () => {
+  it('keeps a squad label when the squad moves, shrinks, or a bigger group appears', () => {
+    const tracker = new SquadTracker('ABCDEFGH');
+    const main = Array.from({ length: 6 }, (_, i) => unit('marine', 100 + i, 100));
+    const flank = [unit('tank', 200, 40), unit('tank', 201, 41)];
+    const first = buildSquads([...main, ...flank], [], CELL_PX, 'ABCDEFGH', tracker);
+    expect(first.map((s) => [s.label, s.unitIds.length])).toEqual([['A', 6], ['B', 2]]);
+
+    const movedFlank = flank.map((u) => ({ ...u, pos: { x: u.pos.x - 800, y: u.pos.y + 400 } }));
+    const survivors = main.slice(0, 1);
+    const fresh = Array.from({ length: 5 }, (_, i) => unit('marine', 30 + i, 220));
+    const second = buildSquads([...survivors, ...movedFlank, ...fresh], [], CELL_PX, 'ABCDEFGH', tracker);
+    const byLabel = new Map(second.map((s) => [s.label, s.unitIds]));
+    expect(byLabel.get('A')).toEqual(survivors.map((u) => u.id));
+    expect(byLabel.get('B')).toEqual(flank.map((u) => u.id));
+    expect(byLabel.get('C')).toEqual(fresh.map((u) => u.id));
+  });
+
+  it('gives the larger part the old label when a squad splits', () => {
+    const tracker = new SquadTracker('ABCDEFGH');
+    const all = Array.from({ length: 6 }, (_, i) => unit('marine', 100 + i, 100));
+    buildSquads(all, [], CELL_PX, 'ABCDEFGH', tracker);
+    const stay = all.slice(0, 4);
+    const leave = all.slice(4).map((u) => ({ ...u, pos: { x: u.pos.x + 1600, y: u.pos.y } }));
+    const after = buildSquads([...stay, ...leave], [], CELL_PX, 'ABCDEFGH', tracker);
+    expect(after.map((s) => [s.label, s.unitIds.length])).toEqual([['A', 4], ['B', 2]]);
   });
 });
 

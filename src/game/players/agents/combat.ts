@@ -2,15 +2,16 @@ import type { DecisionRecord } from '../decision-history';
 import { pushDecision } from '../decision-history';
 import { buildCombatPrompt } from '../prompts/combat-prompt';
 import { MILITARY_KINDS } from '../prompts/geometry';
-import { buildSquads } from '../prompts/squads';
+import { SquadTracker, buildSquads } from '../prompts/squads';
 import type { AICommand, CommandResult, GameView, LLMExchange } from '../types';
 
 import { ExchangeLog, combatSignature, summarizeRejections } from './agent-core';
 import { ChatClient, type ChatClientOpts } from './chat-client';
+import { HarassManager, PushGate, holdPushes, type GateState } from './combat-control';
 import { parseCombatReply } from './combat-parser';
 import { Pacer, type Pacing } from './pacing';
 import combatSystemPromptText from './system-prompts/combat.md?raw';
-import type { Agent, AgentEffort, AgentRunContext } from './types';
+import type { Agent, AgentEffort, AgentRunContext, Directive } from './types';
 
 export interface CombatAgentOpts extends ChatClientOpts {
   /** Injectable clock; defaults to performance.now. Used for exchange timestamps. */
@@ -29,6 +30,8 @@ const DEFAULT_PACING: Pacing = { minGapTicks: 40, heartbeatTicks: 200 };
 interface Batch {
   readonly tickAtRequest: number;
   readonly commands: readonly AICommand[];
+  /** Leading commands the engine added itself; their outcomes are not fed back to the model. */
+  readonly autoCount: number;
 }
 
 /**
@@ -36,6 +39,11 @@ interface Batch {
  * the model replies with squad-level orders; the parser expands them into
  * attackMove commands against the squad membership the prompt showed, which
  * are buffered and drained on the next tick.
+ *
+ * Three things run in code rather than in the model, because a reply arrives
+ * seconds after the state it was based on: the push gate (an ordered attack
+ * waits for the commander's army goal and staging), the harass detachment,
+ * and squad labels that stay stable between calls.
  */
 export class CombatAgent implements Agent {
   readonly name = 'combat';
@@ -55,6 +63,10 @@ export class CombatAgent implements Agent {
   private parserFeedback: readonly string[] = [];
   private applyFeedback: readonly string[] = [];
   private latestView: GameView | null = null;
+  private latestDirective: Directive | null = null;
+  private readonly tracker = new SquadTracker('ABCDEFGH');
+  private readonly gate = new PushGate();
+  private readonly harass = new HarassManager();
 
   constructor(opts: CombatAgentOpts = {}) {
     this.client = new ChatClient('combat', opts);
@@ -66,12 +78,20 @@ export class CombatAgent implements Agent {
 
   tick(_now: number, ctx: AgentRunContext): readonly AICommand[] {
     this.latestView = ctx.view;
-    if (!this.inFlight && this.pending === null) this.maybeRequest(ctx);
+    this.latestDirective = ctx.directive;
+    const auto = this.harass.update(ctx.view, ctx.directive);
+    const gate = this.gate.update(ctx.view, ctx.directive);
+    if (!this.inFlight && this.pending === null) this.maybeRequest(ctx, gate);
     const batch = this.pending;
-    if (batch === null) return [];
     this.pending = null;
-    this.dispatched = batch;
-    return batch.commands;
+    const commands = batch === null ? auto : [...auto, ...batch.commands];
+    if (commands.length === 0) return [];
+    this.dispatched = {
+      tickAtRequest: batch?.tickAtRequest ?? ctx.view.tick,
+      commands,
+      autoCount: auto.length,
+    };
+    return commands;
   }
 
   isInFlight(): boolean {
@@ -88,7 +108,7 @@ export class CombatAgent implements Agent {
 
   onCommandResults(results: readonly CommandResult[]): void {
     if (this.dispatched === null) return;
-    this.applyFeedback = summarizeRejections(results);
+    this.applyFeedback = summarizeRejections(results.slice(this.dispatched.autoCount));
     this.decisions = pushDecision(
       this.decisions,
       {
@@ -100,28 +120,32 @@ export class CombatAgent implements Agent {
     this.dispatched = null;
   }
 
-  private maybeRequest(ctx: AgentRunContext): void {
-    const view = ctx.view;
-    const cellPx = view.mapInfo.cellPx;
-    const mine = view.myEntities.filter((e) => MILITARY_KINDS.has(e.kind));
-    if (mine.length === 0) return;
-    const hostile = view.visibleEnemies.filter((e) => MILITARY_KINDS.has(e.kind));
-    const signature = combatSignature(
-      view,
-      ctx.directive,
-      buildSquads(mine, hostile, cellPx, 'ABCDEFGH'),
-    );
-    if (!this.pacer.shouldFire(view.tick, signature)) return;
-    this.pacer.markFired(view.tick, signature);
-    void this.requestCommands(ctx);
+  private commandable(view: GameView): readonly GameView['myEntities'][number][] {
+    const detached = this.harass.memberIds();
+    return view.myEntities.filter((e) => MILITARY_KINDS.has(e.kind) && !detached.has(e.id));
   }
 
-  private async requestCommands(ctx: AgentRunContext): Promise<void> {
+  private maybeRequest(ctx: AgentRunContext, gate: GateState): void {
+    const view = ctx.view;
+    const mine = this.commandable(view);
+    if (mine.length === 0) return;
+    const hostile = view.visibleEnemies.filter((e) => MILITARY_KINDS.has(e.kind));
+    const squads = buildSquads(mine, hostile, view.mapInfo.cellPx, 'ABCDEFGH', this.tracker);
+    const signature = `${combatSignature(view, ctx.directive, squads)}|${gate.released}`;
+    if (!this.pacer.shouldFire(view.tick, signature)) return;
+    this.pacer.markFired(view.tick, signature);
+    void this.requestCommands(ctx, gate);
+  }
+
+  private async requestCommands(ctx: AgentRunContext, gate: GateState): Promise<void> {
     this.inFlight = true;
     const tickAtRequest = ctx.view.tick;
     const prompt = buildCombatPrompt(ctx.view, ctx.directive, {
       recent: ctx.recent,
       feedback: [...this.parserFeedback, ...this.applyFeedback],
+      tracker: this.tracker,
+      pushReleased: gate.released,
+      harassIds: this.harass.memberIds(),
     });
     const exchange = this.log.open(tickAtRequest, this.nowFn(), prompt.text);
     try {
@@ -133,18 +157,24 @@ export class CombatAgent implements Agent {
         return;
       }
       exchange.rawResponse = result.content;
-      const parsed = parseCombatReply(result.content, this.latestView ?? ctx.view, prompt.squads);
-      this.parserFeedback = parsed.feedback;
+      const view = this.latestView ?? ctx.view;
+      const parsed = parseCombatReply(result.content, view, prompt.squads);
+      const held = holdPushes(
+        parsed.commands,
+        view,
+        this.gate.update(view, this.latestDirective ?? ctx.directive),
+      );
+      this.parserFeedback = [...parsed.feedback, ...held.feedback];
       this.applyFeedback = [];
       if (parsed.parseError !== undefined) {
         exchange.status = 'error';
         exchange.error = parsed.parseError;
         return;
       }
-      exchange.parsedCount = parsed.commands.length;
+      exchange.parsedCount = held.commands.length;
       exchange.status = 'ok';
-      if (parsed.commands.length > 0) {
-        this.pending = { tickAtRequest, commands: parsed.commands };
+      if (held.commands.length > 0) {
+        this.pending = { tickAtRequest, commands: held.commands, autoCount: 0 };
       }
     } finally {
       this.inFlight = false;

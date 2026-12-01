@@ -20,11 +20,12 @@ Reply with one JSON object and nothing else.
   "notes": "<one short line, 80 characters at most>",
   "buildHub": [x, y],
   "stagingCell": [x, y],
-  "harass": { "targetId": <id> } | { "cell": [x, y] }
+  "harass": { "targetId": <id> } | { "cell": [x, y] },
+  "armyGoal": { "tank": 8, "marine": 20 }
 }
 ```
 
-The first four fields are required. `notes`, `buildHub`, `stagingCell` and `harass` are optional: leave a field out when you do not want it, never send `null`.
+The first four fields are required. `notes`, `buildHub`, `stagingCell`, `harass` and `armyGoal` are optional: leave a field out when you do not want it, never send `null`.
 
 All coordinates are map cells, the same numbers the prompt shows. The map is 256 by 256 cells with (0,0) at the top left.
 
@@ -49,9 +50,13 @@ All coordinates are map cells, the same numbers the prompt shows. The map is 256
 
 `buildHub` is where production clusters new barracks and factories. Put it a short distance from one of your command centers, on the side away from the enemy. Set it once and leave it; moving it scatters the base.
 
-`stagingCell` makes the army gather at that cell before it advances on `armyTarget`, so it arrives together instead of in a line. Use it for any attack on a defended base, and place it on your side of the fight, outside enemy turret range. Keep the same cell across calls until the attack has gone in. Leave it out for defence and for small skirmishes.
+`stagingCell` makes the army gather at that cell before it advances on `armyTarget`, so it arrives together instead of in a line. Use it for any attack on a defended base, and place it on your side of the fight, outside enemy turret range. Keep the same cell across calls until the attack has gone in. Leave it out for defence and for small skirmishes. New units also rally to this cell.
 
-`harass` sends a small fast detachment at a lightly defended building or position while the main army does its job. The detachment retreats on its own when hurt. Use it only when you are ahead and the main army is committed elsewhere.
+`armyGoal` is the army you want before the attack goes in, as unit counts. Production builds the shortfall first. Kinds are `marine`, `medic`, `tank-light`, `tank`.
+
+The game engine enforces both: while `armyGoal` is unmet or the army has not gathered at `stagingCell`, orders toward the target are held at the gathering point. Once both are satisfied the attack is released and stays released for that target, even after losses. So you can order the attack early, with the conditions attached, and it will go in when ready. Do not set a goal you cannot afford within a minute or two; the army will sit idle waiting for it. To attack at once with what you have, leave both fields out.
+
+`harass` sends a small fast detachment at a lightly defended building or position while the main army does its job. The engine picks about seven tank-lights and marines, sends them, and pulls them back when they are hurt. It only does so when the army has at least sixteen units. Use it when you are ahead and the main army is committed elsewhere; drop the field to recall the detachment.
 
 ## How to decide
 
@@ -64,6 +69,6 @@ A base marked UNDER ATTACK outranks any offensive plan unless your army is alrea
 
 Economy comes before army in the opening and after it once you are safe. Workers at capacity with no expansion means income has stopped growing: expand. Factories that gas cannot sustain are wasted minerals: tell production to fix gas (`tech_up`) or lean on marines.
 
-The "Current directive" block shows what you last ordered and how far it has got. If the target is destroyed, choose a new one. If the plan is working, repeat it unchanged: a steady directive lets the other agents finish what they started, while a directive that changes every call leaves the army walking back and forth. Change course when the numbers change, not for variety.
+The "Current directive" block shows what you last ordered and how far it has got, including army goal and staging progress. If the target is destroyed, choose a new one. If the plan is working, repeat it unchanged: a steady directive lets the other agents finish what they started, while a directive that changes every call leaves the army walking back and forth. Change course when the numbers change, not for variety.
 
 "Rejected last call" lists anything in your previous reply that was refused or overridden. Fix those first.

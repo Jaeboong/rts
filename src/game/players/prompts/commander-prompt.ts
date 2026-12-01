@@ -19,9 +19,9 @@ import {
   fmtCell,
   formatAgo,
   formatComposition,
-  pxToCell,
 } from './geometry';
 import { formatLossLine, type LossSummary } from './loss-window';
+import { musterState } from './muster';
 import { expansionSites } from './sites';
 import { buildSquads } from './squads';
 
@@ -188,12 +188,8 @@ function appendDirectives(
   } else if (current.armyTarget.type === 'attack') {
     lines.push('  progress: the attack target is destroyed. Pick a new target.');
   }
-  if (current.stagingPos) {
-    const cell = pxToCell(current.stagingPos, cellPx);
-    lines.push(
-      `  staging: ${unitsWithin(myArmy, cell, 10, cellPx)}/${myArmy.length} gathered at ${fmtCell(cell)}`,
-    );
-  }
+  const muster = musterState(view, current);
+  for (const line of muster.lines) lines.push(`  ${line}`);
   const earlier: string[] = [];
   let last = current;
   for (let i = history.length - 2; i >= 0 && earlier.length < HISTORY_SHOWN; i--) {

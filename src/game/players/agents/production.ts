@@ -5,6 +5,7 @@ import { buildProductionPrompt } from '../prompts/production-prompt';
 import type { AICommand, CommandResult, GameView, LLMExchange } from '../types';
 
 import { ExchangeLog, productionSignature, summarizeRejections } from './agent-core';
+import { AutoRally } from './auto-rally';
 import { ChatClient, type ChatClientOpts } from './chat-client';
 import { Pacer, type Pacing } from './pacing';
 import { parseProductionReply } from './production-parser';
@@ -28,6 +29,8 @@ const DEFAULT_PACING: Pacing = { minGapTicks: 60, heartbeatTicks: 200 };
 interface Batch {
   readonly tickAtRequest: number;
   readonly commands: readonly AICommand[];
+  /** Leading commands the engine added itself; their outcomes are not fed back to the model. */
+  readonly autoCount: number;
 }
 
 /**
@@ -54,6 +57,7 @@ export class ProductionAgent implements Agent {
   private parserFeedback: readonly string[] = [];
   private applyFeedback: readonly string[] = [];
   private latestView: GameView | null = null;
+  private readonly rally = new AutoRally();
 
   constructor(opts: ProductionAgentOpts = {}) {
     this.client = new ChatClient('production', opts);
@@ -76,11 +80,17 @@ export class ProductionAgent implements Agent {
         void this.requestCommands(ctx);
       }
     }
+    const auto = this.rally.update(ctx.view, ctx.directive);
     const batch = this.pending;
-    if (batch === null) return [];
     this.pending = null;
-    this.dispatched = batch;
-    return batch.commands;
+    const commands = batch === null ? auto : [...auto, ...batch.commands];
+    if (commands.length === 0) return [];
+    this.dispatched = {
+      tickAtRequest: batch?.tickAtRequest ?? ctx.view.tick,
+      commands,
+      autoCount: auto.length,
+    };
+    return commands;
   }
 
   isInFlight(): boolean {
@@ -97,7 +107,7 @@ export class ProductionAgent implements Agent {
 
   onCommandResults(results: readonly CommandResult[]): void {
     if (this.dispatched === null) return;
-    this.applyFeedback = summarizeRejections(results);
+    this.applyFeedback = summarizeRejections(results.slice(this.dispatched.autoCount));
     this.decisions = pushDecision(
       this.decisions,
       {
@@ -136,7 +146,7 @@ export class ProductionAgent implements Agent {
       exchange.parsedCount = parsed.commands.length;
       exchange.status = 'ok';
       if (parsed.commands.length > 0) {
-        this.pending = { tickAtRequest, commands: parsed.commands };
+        this.pending = { tickAtRequest, commands: parsed.commands, autoCount: 0 };
       }
     } finally {
       this.inFlight = false;

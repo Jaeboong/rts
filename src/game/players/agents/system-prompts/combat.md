@@ -11,13 +11,12 @@ Reply with one JSON array and nothing else. `[]` is the right answer when every 
 ```
 { "squad": "A", "to": [117, 225] }
 { "squad": "C", "to": "A" }
-{ "squad": "B", "kind": "tank-light", "count": 8, "to": [160, 220], "harass": true }
+{ "squad": "B", "kind": "tank-light", "count": 8, "to": [160, 220] }
 ```
 
-- `squad`: a label from "My squads". The engine groups nearby units into squads for you; labels can change between calls, so use only the labels in this prompt.
+- `squad`: a label from "My squads". The engine groups nearby units into squads for you. A squad keeps its label from call to call while most of it stays together; squads that merge or split are relabelled, so use only the labels in this prompt.
 - `to`: a destination cell `[x, y]`, or another squad's label to go and join it. Cells are the same numbers the prompt shows. The map is 256 by 256 cells.
 - `kind` and `count` are optional and select part of a squad: only units of that kind, and at most that many. The rest keep their current order.
-- `harass`: set to `true` for a detachment that should retreat to base on its own once badly hurt.
 
 Every order is an attack-move: units walk to the destination and fight any enemy that comes into range on the way. You cannot make units ignore enemies, and you do not pick individual targets. To kill a building, send the squad to its cell.
 
@@ -27,8 +26,8 @@ Every order is an attack-move: units walk to the destination and fight any enemy
 - ATTACK or ATTACK-MOVE: get the army to that cell.
 - DEFEND: bring squads back to your bases, toward whichever is threatened.
 - IDLE: leave squads where they are, and answer threats to your bases.
-- A `staging` line means gather first. While it says HOLD, send squads to the staging cell, not the target. When it says READY, send them on to the target.
-- A `harass` line asks for a small detachment: about six to eight fast units (tank-lights or marines, not tanks) sent with `"harass": true`. Never send the main army to harass.
+- `army goal` and `staging` lines are conditions the commander attached to the attack, followed by a verdict. While it says HOLD, send squads to the gathering cell it names: the engine redirects any order aimed at the target there anyway. When it says GO, send them to the target.
+- A `harass` line is for your information. The engine runs that detachment itself and it does not appear in your squads.
 
 Each squad line gives its units, position, health and what it is doing: idle, moving with cells left to go, or at its destination. IN CONTACT means enemies are within fighting distance.
 

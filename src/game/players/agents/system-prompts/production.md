@@ -13,13 +13,11 @@ Reply with one JSON array and nothing else. `[]` is valid when there is nothing 
 { "type": "build", "building": "supplyDepot", "nodeId": 12 }
 { "type": "build", "building": "refinery", "nodeId": 7 }
 { "type": "build", "building": "barracks", "cell": [148, 60] }
-{ "type": "setRally", "buildingId": 43, "cell": [140, 70] }
 { "type": "cancel", "buildingId": 43 }
 ```
 
 - `produce`: name the unit and how many. The engine spreads them over the right buildings, shortest queue first, and stops when queues are full or the bank runs out. You do not pick buildings.
 - `build`: `supplyDepot` and `refinery` take the `nodeId` of a listed node or geyser. `barracks`, `factory`, `turret` and `commandCenter` take one of the listed cells. The engine picks the worker.
-- `setRally`: where a building sends new units. Set it once per building; "no rally set" lists the buildings that still need one. Rally to the hub or to a point just outside your base toward the enemy, not into the mineral line.
 - `cancel`: removes the last queued unit from a building and refunds it.
 
 Units: `worker`, `marine`, `medic`, `tank-light`, `tank`. Costs, build times and which building makes each are listed under Costs at the end.
@@ -31,6 +29,7 @@ Commands are applied in order against your bank, and anything you cannot afford 
 - A mineral node gives nothing until a supply depot stands on it. Depots are free. Each depot supports six workers; workers beyond that have nowhere to mine.
 - A geyser gives nothing until a refinery stands on it. A refinery produces gas by itself, with no workers.
 - Idle workers go and mine on their own. You never assign them.
+- New army units walk to a shared rally point on their own. You never set rallies.
 - Every unit is paid for when it is queued, not when it finishes. Minerals sitting in a deep queue are minerals you cannot spend on anything else, which is why queues are capped.
 
 ## What to do each call
@@ -39,7 +38,7 @@ Work through these in order and act on every one that applies.
 
 1. **Capacity.** If the Workers line says you are over capacity, build depots on listed nodes and produce no workers. If there is room, produce workers up to the room available.
 2. **Gas.** If the Gas line says SHORT, build refineries on every listed geyser you can afford before adding factories.
-3. **Army.** Fill free producer queues according to the commander's focus:
+3. **Army.** If an "Army goal" line shows a shortfall, produce those units first. Then fill free producer queues according to the commander's focus:
    - `worker_first`: workers first, a few marines if minerals are left over.
    - `marine_mass`: marines from every barracks, a medic for roughly every eight marines when gas allows.
    - `balanced`: marines from barracks, and tank-lights or tanks from factories as gas allows.

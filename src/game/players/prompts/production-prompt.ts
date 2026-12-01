@@ -11,6 +11,7 @@ import {
   formatComposition,
   type Cell,
 } from './geometry';
+import { goalProgress } from './muster';
 import { expansionSites, findBuildSites, unclaimedInReach } from './sites';
 
 export const MAX_QUEUE_DEPTH = 3;
@@ -39,9 +40,16 @@ export function buildProductionPrompt(
   appendProducers(lines, my);
   lines.push(formatWorkers(my));
   lines.push(formatGas(my));
+  const myArmy = my.filter((e) => MILITARY_KINDS.has(e.kind));
   lines.push(
-    `Army: mine ${formatComposition(countByKind(my.filter((e) => MILITARY_KINDS.has(e.kind))))} | enemy ${formatComposition(countByKind(enemyArmy))}`,
+    `Army: mine ${formatComposition(countByKind(myArmy))} | enemy ${formatComposition(countByKind(enemyArmy))}`,
   );
+  if (directive.armyGoal) {
+    const g = goalProgress(directive.armyGoal, myArmy);
+    lines.push(
+      `Army goal (commander): ${g.text}${g.met ? ' -> met' : ' -> produce the shortfall first'}`,
+    );
+  }
   lines.push('');
 
   appendBuildable(lines, view, directive, bases, enemyArmy);
@@ -75,7 +83,6 @@ function producerLabel(b: ViewEntity): string {
 function appendProducers(lines: string[], my: readonly ViewEntity[]): void {
   lines.push(`Producers (q = units queued, max ${MAX_QUEUE_DEPTH} each):`);
   const building: string[] = [];
-  const noRally: string[] = [];
   for (const kind of ['commandCenter', 'barracks', 'factory']) {
     const ready: string[] = [];
     for (const b of my) {
@@ -85,12 +92,10 @@ function appendProducers(lines: string[], my: readonly ViewEntity[]): void {
         continue;
       }
       ready.push(producerLabel(b));
-      if (kind !== 'commandCenter' && !b.rally) noRally.push(`#${b.id}`);
     }
     lines.push(`  ${kind}: ${ready.length > 0 ? ready.join(' | ') : 'none'}`);
   }
   if (building.length > 0) lines.push(`  under construction: ${building.join(', ')}`);
-  if (noRally.length > 0) lines.push(`  no rally set: ${noRally.join(' ')}`);
 }
 
 function formatWorkers(my: readonly ViewEntity[]): string {

@@ -67,6 +67,13 @@ export function directiveCore(d: Directive, cellPx: number): string {
   ];
   if (d.buildHub) parts.push(`hub (${d.buildHub.cellX},${d.buildHub.cellY})`);
   if (d.stagingPos) parts.push(`staging ${fmtCell(pxToCell(d.stagingPos, cellPx))}`);
+  if (d.armyGoal) {
+    parts.push(
+      `goal ${Object.entries(d.armyGoal)
+        .map(([k, n]) => `${n} ${k}`)
+        .join(', ')}`,
+    );
+  }
   if (d.harassTarget) {
     parts.push(
       d.harassTarget.type === 'id'

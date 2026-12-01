@@ -86,7 +86,7 @@ describe('buildProductionPrompt', () => {
     expect(p).toContain(`#${ids.rax} q0`);
     expect(p).toContain(`#${ids.busy} q2 marine 9s`);
     expect(p).toContain(`under construction: factory #${ids.halfBuilt}`);
-    expect(p).toContain(`no rally set: #${ids.rax} #${ids.fac}`);
+    expect(p).not.toContain('no rally set');
     expect(p).not.toContain('Idle production NOW');
   });
 
@@ -106,6 +106,12 @@ describe('buildProductionPrompt', () => {
     expect(p).toContain(`refinery on geyser: #${ids.geyser} B1`);
     expect(p).toMatch(/barracks cell near hub: \[\d+,\d+\] \[\d+,\d+\]/);
     expect(p).toMatch(/commandCenter cell: X1 \[\d+,\d+\] \(1 nodes, 0 enemy nearby\)/);
+  });
+
+  it('shows the commander army goal with the shortfall', () => {
+    const { view } = midGame();
+    const p = buildProductionPrompt(view, directive({ armyGoal: { tank: 4, marine: 6 } }));
+    expect(p).toContain('Army goal (commander): tank 1/4, marine 6/6 -> produce the shortfall first');
   });
 
   it('hides expansion sites on hold and offers turrets only when turtling or attacked', () => {
@@ -211,8 +217,37 @@ describe('buildCombatPrompt', () => {
     });
     const { text } = buildCombatPrompt(view, d);
     expect(text).toContain(`Orders: ATTACK commandCenter #${ids.enemyCC} at (17,207), hp 1500/1500`);
-    expect(text).toContain('staging (183,50): 7/7 gathered (100%) -> READY: push to the target');
-    expect(text).toContain(`harass: send a small fast detachment at turret #${ids.enemyTurret} (32,197)`);
+    expect(text).toContain('staging (183,50): 7/7 gathered (100%) -> gathered');
+    expect(text).toContain('-> GO: the push is released');
+    expect(text).toContain('harass: the engine will detach a few fast units when it can');
+  });
+
+  it('holds the push while the army goal or staging is unmet, unless already released', () => {
+    const { view, ids } = midGame();
+    const d = directive({
+      armyTarget: { type: 'attack', targetId: ids.enemyCC },
+      armyGoal: { tank: 4, marine: 6 },
+      stagingPos: { x: 100 * CELL_PX, y: 100 * CELL_PX },
+    });
+    const held = buildCombatPrompt(view, d).text;
+    expect(held).toContain('army goal: tank 1/4, marine 6/6 -> NOT met');
+    expect(held).toContain('staging (100,100): 0/7 gathered (0%) -> NOT gathered');
+    expect(held).toContain('-> HOLD: gather at (100,100)');
+    const released = buildCombatPrompt(view, d, { pushReleased: true }).text;
+    expect(released).toContain('-> GO: the push is released');
+  });
+
+  it('hides the harass detachment from the squad list and reports it once', () => {
+    const { view } = midGame();
+    const marines = view.myEntities.filter((e) => e.kind === 'marine');
+    const harassIds = new Set(marines.slice(0, 3).map((m) => m.id));
+    const { text, squads } = buildCombatPrompt(
+      view,
+      directive({ harassTarget: { type: 'pos', pos: { x: 500, y: 500 } } }),
+      { harassIds },
+    );
+    expect(squads[0].unitIds).toHaveLength(4);
+    expect(text).toContain('harass: the engine runs a detachment of 3 near');
   });
 
   it('tells combat when the target died and when no directive exists', () => {

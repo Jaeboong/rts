@@ -144,7 +144,12 @@ function applyProduce(item: Record<string, unknown>, s: State): void {
     s.commands.push({ type: 'produce', buildingId: pick.id, unit });
     made++;
   }
-  if (made < want) s.feedback.push(`produce ${unit} x${want}: queued ${made}, ${stop}`);
+  // A partly filled request against full queues is the cap doing its job, not
+  // a mistake worth a line of the next prompt; a bank shortfall always is.
+  const queuesFull = stop.includes('queue is full');
+  if (made < want && (made === 0 || !queuesFull)) {
+    s.feedback.push(`produce ${unit} x${want}: queued ${made}, ${stop}`);
+  }
 }
 
 function resolveBuildCell(

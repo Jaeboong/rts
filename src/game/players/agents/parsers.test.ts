@@ -42,7 +42,14 @@ describe('parseProductionReply', () => {
     const r = parseProductionReply('[{"type":"produce","unit":"marine","count":6}]', view);
     const targets = r.commands.map((c) => (c.type === 'produce' ? c.buildingId : -1));
     expect(targets).toEqual([b.id, b.id, a.id, b.id]);
-    expect(r.feedback).toEqual(['produce marine x6: queued 4, every barracks queue is full (max 3)']);
+    expect(r.feedback).toEqual([]);
+    const full = makeView({
+      myEntities: [building('barracks', 50, 10, { queueLength: 3 })],
+      resources: { minerals: 1000, gas: 0 },
+    });
+    expect(parseProductionReply('[{"type":"produce","unit":"marine","count":2}]', full).feedback).toEqual([
+      'produce marine x2: queued 0, every barracks queue is full (max 3)',
+    ]);
   });
 
   it('stops producing when the bank runs out and says which resource', () => {
