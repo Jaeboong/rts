@@ -10,7 +10,7 @@ import { constructionSystem } from './systems/construction';
 import { gatherSystem } from './systems/gather';
 import { runHealingSystem } from './systems/healing';
 import { idleAutoGatherSystem } from './systems/idle-auto-gather';
-import { movementSystem, requestPath, shouldRepath } from './systems/movement';
+import { movementSystem, requestPathToPoint, shouldRepath } from './systems/movement';
 import { passiveIncomeSystem } from './systems/passive-income';
 import { productionSystem } from './systems/production';
 import { runRefinerySystem } from './systems/refinery';
@@ -50,9 +50,11 @@ type PerfState = {
 
 const REPORT_INTERVAL = 60;
 const SPIKE_THRESHOLD_MS = 50;
-// Per-tick A* visit budget for driveCommands. Average reachable findPath ≈ 2k
-// pops; 8k allows ~4 reachable + at most 1 cap-fire (30k) per tick — bounds
-// driveCommands A* cost to ~30ms worst case. Excess requests defer to next tick.
+// Per-tick A* visit budget for driveCommands. An open-ground path now costs
+// roughly one pop per path cell (a few hundred), a detour around a base a few
+// thousand; 8k dispatches a 200-unit order within ~7 ticks while bounding a
+// tick's A* to one worst-case search past the budget. Excess requests defer
+// to the next tick.
 const DRIVE_COMMANDS_VISIT_BUDGET = 8000;
 
 function makeBucket(): PerfBucket {
@@ -265,11 +267,14 @@ function driveCommands(world: World): void {
           if (e.attackTargetId !== null && e.attackTargetId !== undefined) {
             break;
           }
+          // A medic on attackMove that stopped to heal: healing owns its path
+          // until the patient is topped up, same as the chase case above.
+          if (e.healSubState === 'healing') break;
         }
         if (e.path === null || e.path === undefined) {
           if (dcStats.visitedSum >= DRIVE_COMMANDS_VISIT_BUDGET) break;
           if (!shouldRepath(e.id)) break;
-          const ok = requestPath(world, e, cmd.target);
+          const ok = requestPathToPoint(world, e, cmd.target);
           dcStats.pathReq += 1;
           dcStats.visitedSum += findPathStats.lastVisited;
           if (findPathStats.lastVisited > dcStats.visitedMax) {

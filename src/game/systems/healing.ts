@@ -58,9 +58,13 @@ function runHealingMode(
   const range = medic.healRange ?? 0;
   const d = distance(medic, target);
 
+  // A plain move order is the player's intent: heal whoever is in reach on
+  // the way, but never stop or detour for it.
+  const obeyingMove = medic.command?.type === 'move';
+
   if (d <= range) {
-    medic.path = null;
-    if (medic.facing !== undefined) {
+    if (!obeyingMove) medic.path = null;
+    if (!obeyingMove && medic.facing !== undefined) {
       medic.facing = Math.atan2(target.pos.y - medic.pos.y, target.pos.x - medic.pos.x);
     }
     medic.healTimer = (medic.healTimer ?? 0) + dt;
@@ -72,6 +76,8 @@ function runHealingMode(
     }
     return;
   }
+
+  if (obeyingMove) return;
 
   // Out of healRange but target still wounded → close the gap.
   if (
@@ -86,6 +92,11 @@ function runFollowMode(world: World, medic: Entity, ally: Entity): void {
   medic.healSubState = 'following';
   medic.healTargetId = null;
   medic.healTimer = 0;
+
+  // The leash used to null the path of a medic walking a move/attackMove
+  // order every tick it was near a marine; driveCommands then re-requested a
+  // full path every 0.5s, so the medic crawled and hogged the path budget.
+  if (hasGroundOrder(medic)) return;
 
   const d = distance(medic, ally);
 
@@ -115,8 +126,13 @@ function enterIdle(medic: Entity): void {
   medic.healSubState = 'idle';
   medic.healTargetId = null;
   medic.healTimer = 0;
+  if (hasGroundOrder(medic)) return;
   medic.path = null;
   medic.pathTargetCell = null;
+}
+
+function hasGroundOrder(medic: Entity): boolean {
+  return medic.command?.type === 'move' || medic.command?.type === 'attackMove';
 }
 
 // Phase 49: scans armed friendly units (marine/tank/tank-light) and picks the

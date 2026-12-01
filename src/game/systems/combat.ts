@@ -1,7 +1,7 @@
 import { CELL, type Entity, type EntityId } from '../../types';
 import { markDead, type World } from '../world';
 import { requestPath, shouldRepath } from './movement';
-import { ensureSpatialGrid, queryRadius } from './spatial-grid';
+import { ensureSpatialGrid, hasOtherTeamNear, queryRadius } from './spatial-grid';
 
 // Reusable scratch buffers for queryRadius results — avoids per-call array
 // allocation on the hot path (called for every armed entity every tick).
@@ -188,6 +188,7 @@ function autoAcquire(world: World, e: Entity): EntityId | null {
       return current.id;
     }
   }
+  if (!hasOtherTeamNear(world.spatialGrid, e.team, e.pos.x, e.pos.y, range)) return null;
   const isTankShooter = e.kind === 'tank' || e.kind === 'tank-light';
   let bestAttackerId: EntityId | null = null;
   let bestAttackerScore = Infinity;
@@ -264,6 +265,7 @@ function tankPriorityWeight(target: Entity): number {
 export function hasHostileInAttackRange(world: World, e: Entity): boolean {
   if (e.attackRange === undefined) return false;
   ensureSpatialGrid(world);
+  if (!hasOtherTeamNear(world.spatialGrid, e.team, e.pos.x, e.pos.y, e.attackRange)) return false;
   queryRadius(
     world.spatialGrid,
     e.pos.x,
@@ -313,6 +315,11 @@ function isHostile(self: Entity, other: Entity): boolean {
 // at the unreachable interior center. Point entities (units) degenerate to
 // pos-pos which gives the same result as center-to-center.
 function dist(a: Entity, b: Entity): number {
+  // Unit-vs-unit is the hot case (every armed unit, every tick, per
+  // candidate) — skip the two Rect allocations.
+  if (a.cellX === undefined && b.cellX === undefined) {
+    return Math.hypot(b.pos.x - a.pos.x, b.pos.y - a.pos.y);
+  }
   const ar = entityRect(a);
   const br = entityRect(b);
   const dx = Math.max(0, ar.left - br.right, br.left - ar.right);

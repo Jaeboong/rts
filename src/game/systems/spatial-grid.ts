@@ -1,4 +1,4 @@
-import { CELL, type Entity, type EntityId } from '../../types';
+import { CELL, type Entity, type EntityId, type Team } from '../../types';
 import type { World } from '../world';
 
 // Bucket size in pixels. 4×CELL = 64px chosen as a balance:
@@ -26,6 +26,13 @@ export interface SpatialGrid {
   // INVARIANT: for every id in entityBuckets, every bucketKey in the array has
   // a `buckets` entry that contains the id (and vice versa for live entities).
   entityBuckets: Map<EntityId, number[]>;
+  // bucketKey → how many player / enemy entities sit in that bucket, and the
+  // team each id was counted under. Lets "any hostile near here?" be answered
+  // from bucket counts alone — a marching army otherwise re-scans all of its
+  // own members per unit per tick just to learn nobody is hostile.
+  playerCounts: Map<number, number>;
+  enemyCounts: Map<number, number>;
+  entityTeams: Map<EntityId, Team>;
   // Empty hint so consumers can detect "never built" / "freshly cleared" state
   // without iterating buckets. True between createSpatialGrid() and the first
   // insert/rebuild call, AND any time clearSpatialGrid() runs.
@@ -33,7 +40,14 @@ export interface SpatialGrid {
 }
 
 export function createSpatialGrid(): SpatialGrid {
-  return { buckets: new Map(), entityBuckets: new Map(), empty: true };
+  return {
+    buckets: new Map(),
+    entityBuckets: new Map(),
+    playerCounts: new Map(),
+    enemyCounts: new Map(),
+    entityTeams: new Map(),
+    empty: true,
+  };
 }
 
 function bucketKey(bx: number, by: number): number {
@@ -47,6 +61,9 @@ function pxToBucket(px: number): number {
 function clearSpatialGrid(grid: SpatialGrid): void {
   grid.buckets.clear();
   grid.entityBuckets.clear();
+  grid.playerCounts.clear();
+  grid.enemyCounts.clear();
+  grid.entityTeams.clear();
   grid.empty = true;
 }
 
@@ -123,6 +140,8 @@ export function addEntityToGrid(world: World, e: Entity): void {
     arr.push(e.id);
   }
   grid.entityBuckets.set(e.id, keys);
+  grid.entityTeams.set(e.id, e.team);
+  bumpTeamCounts(grid, e.team, keys, 1);
   grid.empty = false;
 }
 
@@ -145,6 +164,53 @@ export function removeEntityFromGrid(world: World, id: EntityId): void {
     if (arr.length === 0) grid.buckets.delete(key);
   }
   grid.entityBuckets.delete(id);
+  const team = grid.entityTeams.get(id);
+  if (team !== undefined) {
+    bumpTeamCounts(grid, team, keys, -1);
+    grid.entityTeams.delete(id);
+  }
+}
+
+function bumpTeamCounts(
+  grid: SpatialGrid,
+  team: Team,
+  keys: readonly number[],
+  delta: number,
+): void {
+  if (team === 'neutral') return;
+  const counts = team === 'player' ? grid.playerCounts : grid.enemyCounts;
+  for (const key of keys) {
+    const next = (counts.get(key) ?? 0) + delta;
+    if (next <= 0) counts.delete(key);
+    else counts.set(key, next);
+  }
+}
+
+// True when some bucket the circle touches holds a non-neutral entity of a
+// team other than `team`. Same over-fetch as queryRadius, so a false here
+// guarantees queryRadius would return no hostile either.
+export function hasOtherTeamNear(
+  grid: SpatialGrid,
+  team: Team,
+  cx: number,
+  cy: number,
+  radius: number,
+): boolean {
+  const checkPlayer = team !== 'player' && grid.playerCounts.size > 0;
+  const checkEnemy = team !== 'enemy' && grid.enemyCounts.size > 0;
+  if (!checkPlayer && !checkEnemy) return false;
+  const bx0 = pxToBucket(cx - radius);
+  const by0 = pxToBucket(cy - radius);
+  const bx1 = pxToBucket(cx + radius);
+  const by1 = pxToBucket(cy + radius);
+  for (let by = by0; by <= by1; by++) {
+    for (let bx = bx0; bx <= bx1; bx++) {
+      const key = bucketKey(bx, by);
+      if (checkPlayer && grid.playerCounts.has(key)) return true;
+      if (checkEnemy && grid.enemyCounts.has(key)) return true;
+    }
+  }
+  return false;
 }
 
 // Update an entity's bucket membership after its position changed. If its

@@ -1,6 +1,6 @@
 import { CELL, type Entity, type EntityId, type Vec2 } from '../../types';
 import { findPath } from '../pathfinding';
-import { inBounds, isCellBlocked, pxToCell, type World } from '../world';
+import { cellIndex, inBounds, isCellBlocked, pxToCell, type World } from '../world';
 import { orcaHalfPlaneFor, solveOrca, type HalfPlane, type OrcaAgent } from './orca';
 import { queryRadius, updateEntityInGrid } from './spatial-grid';
 
@@ -67,6 +67,8 @@ const ZERO: Vec2 = { x: 0, y: 0 };
 const prefVels = new Map<EntityId, Vec2>();
 const selectedVels = new Map<EntityId, Vec2>();
 const neighborScratch: EntityId[] = [];
+const neighborSeen = new Set<EntityId>();
+const unitNeighbors: Entity[] = [];
 
 export function movementSystem(world: World, dt: number): void {
   prefVels.clear();
@@ -90,6 +92,11 @@ export function movementSystem(world: World, dt: number): void {
     const maxSpeed = e.groupSpeed ?? e.speed ?? 0;
     if (maxSpeed <= 0) {
       selectedVels.set(e.id, { x: 0, y: 0 });
+      continue;
+    }
+    collectUnitNeighbors(world, e);
+    if (prefVel === ZERO && canStayPut(world, e)) {
+      selectedVels.set(e.id, ZERO);
       continue;
     }
     const planes = buildHalfPlanes(world, e);
@@ -198,35 +205,74 @@ function buildHalfPlanes(world: World, e: Entity): HalfPlane[] {
     vel: e.vel ?? ZERO,
     radius: e.radius ?? 8,
   };
-  appendDynamicNeighborPlanes(world, e, selfAgent, planes);
+  appendDynamicNeighborPlanes(e, selfAgent, planes);
   appendStaticObstaclePlanes(world, e, selfAgent, planes);
   return planes;
 }
 
-function appendDynamicNeighborPlanes(
-  world: World,
-  e: Entity,
-  selfAgent: OrcaAgent,
-  planes: HalfPlane[],
-): void {
-  neighborScratch.length = 0;
+// Fills `unitNeighbors` with the distinct live units around `e`. Units near a
+// bucket boundary come back from the grid once per bucket, hence the dedupe.
+function collectUnitNeighbors(world: World, e: Entity): void {
+  unitNeighbors.length = 0;
+  neighborSeen.clear();
   queryRadius(world.spatialGrid, e.pos.x, e.pos.y, SENSE_RADIUS, neighborScratch);
-  // Dedupe — buildings and units near a bucket boundary appear in the
-  // candidate list multiple times; we only want one half-plane per
-  // unique neighbour id.
-  const seen = new Set<EntityId>();
   for (const nId of neighborScratch) {
     if (nId === e.id) continue;
-    if (seen.has(nId)) continue;
-    seen.add(nId);
+    if (neighborSeen.has(nId)) continue;
+    neighborSeen.add(nId);
     const n = world.entities.get(nId);
     if (!n || n.dead) continue;
     if (!isUnit(n)) continue;
     if (n.radius === undefined) continue;
+    unitNeighbors.push(n);
+  }
+}
+
+// A unit that wants to stand still, is standing still, and whose neighbours
+// are all standing still and not touching it gets exactly ZERO out of the
+// solver: every such plane already admits zero velocity. Skipping the plane
+// build + LP for that case is most of the movement cost of an idle or
+// holding army. Reads `unitNeighbors`, so collectUnitNeighbors must run first.
+function canStayPut(world: World, e: Entity): boolean {
+  if (e.vel && (e.vel.x !== 0 || e.vel.y !== 0)) return false;
+  const radius = e.radius ?? 8;
+  for (const n of unitNeighbors) {
+    if (n.vel && (n.vel.x !== 0 || n.vel.y !== 0)) return false;
+    const dx = n.pos.x - e.pos.x;
+    const dy = n.pos.y - e.pos.y;
+    const r = radius + (n.radius ?? 0);
+    if (dx * dx + dy * dy <= r * r) return false;
+  }
+  const selfCell = pxToCell(e.pos);
+  // Mirrors the self-cell exception in appendStaticObstaclePlanes.
+  if (inBounds(selfCell.x, selfCell.y) && isCellBlocked(world, selfCell.x, selfCell.y)) {
+    return true;
+  }
+  const r = radius + OBSTACLE_RADIUS;
+  for (let dy = -OBSTACLE_SCAN_RADIUS; dy <= OBSTACLE_SCAN_RADIUS; dy++) {
+    for (let dx = -OBSTACLE_SCAN_RADIUS; dx <= OBSTACLE_SCAN_RADIUS; dx++) {
+      const cx = selfCell.x + dx;
+      const cy = selfCell.y + dy;
+      if (!inBounds(cx, cy)) continue;
+      if (!isCellBlocked(world, cx, cy)) continue;
+      const ox = cx * CELL + CELL / 2 - e.pos.x;
+      const oy = cy * CELL + CELL / 2 - e.pos.y;
+      if (ox * ox + oy * oy <= r * r) return false;
+    }
+  }
+  return true;
+}
+
+function appendDynamicNeighborPlanes(
+  e: Entity,
+  selfAgent: OrcaAgent,
+  planes: HalfPlane[],
+): void {
+  for (const n of unitNeighbors) {
     const otherAgent: OrcaAgent = {
       pos: n.pos,
       vel: n.vel ?? ZERO,
-      radius: n.radius,
+      radius: n.radius ?? 0,
     };
     // Pass ids so orcaHalfPlaneFor can break symmetry reciprocally in the
     // truly-degenerate case (exact position overlap AND zero relative
@@ -305,6 +351,22 @@ export function requestPath(
   unit.path = path;
   unit.pathTargetCell = { x: to.x, y: to.y };
   return true;
+}
+
+/**
+ * Path for a ground-targeted command. A target inside a footprint (tactical
+ * retreat aims at the CC centre) has no walkable neighbour, so plain A* would
+ * flood to the visit cap and fail on every retry — path to the footprint's
+ * edge instead.
+ */
+export function requestPathToPoint(world: World, unit: Entity, target: Vec2): boolean {
+  const to = pxToCell(target);
+  if (inBounds(to.x, to.y)) {
+    const occupantId = world.occupancy[cellIndex(to.x, to.y)];
+    const occupant = occupantId === -1 ? undefined : world.entities.get(occupantId);
+    if (occupant) return requestPathAdjacent(world, unit, occupant);
+  }
+  return requestPath(world, unit, target);
 }
 
 /**

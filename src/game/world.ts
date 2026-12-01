@@ -27,7 +27,9 @@ export interface World {
   gas: Record<Team, number>;
   occupancy: Int32Array;
   // Per-cell tile kind (length = GRID_W * GRID_H). Default 'grass-1' on creation;
-  // map presets overwrite via applyMap() at scene load. Read by pathfinding.
+  // map presets overwrite via applyMap() at scene load. After writing here,
+  // call rebuildClearance() — pathfinding reads the derived arrays below, not
+  // this one.
   tiles: TileKind[];
   // Phase 61: per-cell max-disc-radius-in-pixels that fits at this cell's
   // center without crossing a blocked-tile boundary. Recomputed by
@@ -35,6 +37,13 @@ export interface World {
   // applyMap, custom-map load). Read by findPath to gate large-radius units
   // out of narrow corridors.
   clearance: Uint8Array;
+  // 1 where the tile is walkable, 0 for water. Derived from `tiles` alongside
+  // `clearance` (same rebuild points) so A* reads one byte per cell instead of
+  // a TILE_DEFS lookup by string key — that lookup was ~12 hash probes per pop.
+  walkable: Uint8Array;
+  // Bumped by rebuildClearance(); derived terrain caches (reachability
+  // regions) compare against it to know when to recompute.
+  terrainVersion: number;
   selection: Set<EntityId>;
   placement: { team: Team; buildingKind: BuildingKind } | null;
   attackMode: boolean;
@@ -59,6 +68,8 @@ export function createWorld(): World {
   // route freely; presets overwrite at load time.
   for (let i = 0; i < tiles.length; i++) tiles[i] = 'grass-1';
   const clearance = buildClearance({ tiles });
+  const walkable = new Uint8Array(GRID_W * GRID_H);
+  fillWalkable(walkable, tiles);
   return {
     tickCount: 0,
     entities: new Map(),
@@ -73,6 +84,8 @@ export function createWorld(): World {
     occupancy: occ,
     tiles,
     clearance,
+    walkable,
+    terrainVersion: 0,
     selection: new Set(),
     placement: null,
     attackMode: false,
@@ -86,12 +99,18 @@ export function createWorld(): World {
 // cell ops at 256²) so callers don't need to be surgical. Mutates
 // world.clearance in-place to keep references stable.
 export function rebuildClearance(world: World): void {
+  fillWalkable(world.walkable, world.tiles);
+  world.terrainVersion++;
   const fresh = buildClearance(world);
   if (world.clearance.length === fresh.length) {
     world.clearance.set(fresh);
   } else {
     world.clearance = fresh;
   }
+}
+
+function fillWalkable(out: Uint8Array, tiles: readonly TileKind[]): void {
+  for (let i = 0; i < out.length; i++) out[i] = TILE_DEFS[tiles[i]].walkable ? 1 : 0;
 }
 
 // Pure read of tile walkability — water tiles report blocked, all others walkable.
