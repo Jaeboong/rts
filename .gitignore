@@ -25,3 +25,7 @@ trace-baseline.json
 
 # Claude Code runtime lock
 .claude/scheduled_tasks.lock
+
+# Electron build output
+dist-electron/
+release/

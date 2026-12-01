@@ -8,13 +8,49 @@
     "dev:multi": "vite --mode multi",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "test": "vitest run",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "desktop": "vite build && npm run build:electron && electron .",
+    "desktop:build": "tsc && vite build && npm run build:electron && electron-builder --win"
   },
   "devDependencies": {
+    "@types/node": "^26.6.11",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
     "jsdom": "^29.0.2",
     "typescript": "^5.4.5",
     "vite": "^5.2.0",
     "vitest": "^1.6.0"
+  },
+  "main": "dist-electron/electron/main.js",
+  "description": "RTS prototype with LLM enemy AI",
+  "build": {
+    "appId": "dev.rts2.desktop",
+    "productName": "RTS2",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "dist-electron/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "tools",
+        "to": "tools",
+        "filter": [
+          "*.ps1"
+        ]
+      }
+    ],
+    "win": {
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
   }
 }
