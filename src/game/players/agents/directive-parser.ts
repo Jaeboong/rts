@@ -1,3 +1,8 @@
+import { factoriesSustained } from '../prompts/costs';
+import { cellCenterPx, type Cell } from '../prompts/geometry';
+import type { GameView } from '../types';
+
+import { asCellPair, extractJson, isRecord } from './json-extract';
 import type {
   ArmyTarget,
   DefensePosture,
@@ -7,6 +12,7 @@ import type {
   ProductionFocus,
 } from './types';
 
+const NOTES_MAX_CHARS = 80;
 const EXPANSION_PRIORITIES = new Set<string>(['now', 'soon', 'hold']);
 const PRODUCTION_FOCI = new Set<string>([
   'marine_mass',
@@ -27,82 +33,92 @@ function isDefensePosture(s: string): s is DefensePosture {
   return DEFENSE_POSTURES.has(s);
 }
 
+export interface DirectiveParse {
+  readonly directive: Directive | null;
+  readonly reason?: string;
+  // Fields the parser dropped or overrode; fed back to the Commander next call.
+  readonly warnings: readonly string[];
+}
+
 /**
- * Parse Commander's raw LLM response into a Directive. Mirrors parser.ts
- * defensiveness — strips markdown fences, accepts an LLM that wrapped a single
- * directive in an array, validates each field against its union before
- * committing. Never throws.
+ * Parse Commander's reply into a Directive. Never throws. Coordinates may be
+ * given in cells (`cell: [x, y]`, the documented form) or the older pixel
+ * shapes; both become pixels internally. When `view` is supplied, ids and
+ * cells are checked against the live game and rules the prompt used to plead
+ * for (no tank_push without gas) are enforced here instead.
  */
 export function parseDirective(
   raw: string,
   currentTick: number,
-): { directive: Directive | null; reason?: string } {
-  const body = stripFence(raw);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    return { directive: null, reason: 'invalid JSON' };
-  }
-
-  let candidate: unknown = parsed;
-  if (Array.isArray(parsed)) {
-    if (parsed.length === 0) {
-      return { directive: null, reason: 'empty array (need a directive object)' };
+  view?: GameView,
+): DirectiveParse {
+  const warnings: string[] = [];
+  const json = extractJson(raw);
+  if (!json.ok) return { directive: null, reason: 'invalid JSON', warnings };
+  let candidate = json.value;
+  if (Array.isArray(candidate)) {
+    if (candidate.length === 0) {
+      return { directive: null, reason: 'empty array (need a directive object)', warnings };
     }
-    candidate = parsed[0];
+    candidate = candidate[0];
   }
-
   if (!isRecord(candidate)) {
-    return {
-      directive: null,
-      reason: 'directive root must be an object',
-    };
+    return { directive: null, reason: 'directive root must be an object', warnings };
   }
 
-  const armyTarget = parseArmyTarget(candidate.armyTarget);
-  if (typeof armyTarget === 'string') {
-    return { directive: null, reason: armyTarget };
-  }
+  const cellPx = view?.mapInfo.cellPx ?? 16;
+  const armyTarget = parseArmyTarget(candidate.armyTarget, cellPx, view);
+  if (typeof armyTarget === 'string') return { directive: null, reason: armyTarget, warnings };
 
   const expansionPriority = candidate.expansionPriority;
   if (typeof expansionPriority !== 'string' || !isExpansionPriority(expansionPriority)) {
     return {
       directive: null,
       reason: `expansionPriority must be one of now/soon/hold (got ${describe(expansionPriority)})`,
+      warnings,
     };
   }
-
-  const productionFocus = candidate.productionFocus;
-  if (typeof productionFocus !== 'string' || !isProductionFocus(productionFocus)) {
+  const rawFocus = candidate.productionFocus;
+  if (typeof rawFocus !== 'string' || !isProductionFocus(rawFocus)) {
     return {
       directive: null,
-      reason: `productionFocus must be one of marine_mass/tank_push/balanced/tech_up/worker_first (got ${describe(productionFocus)})`,
+      reason: `productionFocus must be one of marine_mass/tank_push/balanced/tech_up/worker_first (got ${describe(rawFocus)})`,
+      warnings,
     };
   }
-
+  let productionFocus: ProductionFocus = rawFocus;
   const defensePosture = candidate.defensePosture;
   if (typeof defensePosture !== 'string' || !isDefensePosture(defensePosture)) {
     return {
       directive: null,
       reason: `defensePosture must be one of aggressive/neutral/turtle (got ${describe(defensePosture)})`,
+      warnings,
     };
   }
+  if (candidate.notes !== undefined && typeof candidate.notes !== 'string') {
+    return {
+      directive: null,
+      reason: `notes must be a string when present (got ${describe(candidate.notes)})`,
+      warnings,
+    };
+  }
+  const notes =
+    typeof candidate.notes === 'string' ? candidate.notes.slice(0, NOTES_MAX_CHARS) : undefined;
 
-  let notes: string | undefined;
-  if (candidate.notes !== undefined) {
-    if (typeof candidate.notes !== 'string') {
-      return {
-        directive: null,
-        reason: `notes must be a string when present (got ${describe(candidate.notes)})`,
-      };
-    }
-    notes = candidate.notes;
+  if (productionFocus === 'tank_push' && view !== undefined && gasStarved(view)) {
+    productionFocus = 'balanced';
+    warnings.push('tank_push changed to balanced: no refinery is running, so factories cannot build tanks');
   }
 
   const buildHub = parseBuildHub(candidate.buildHub);
-  const stagingPos = parseStagingPos(candidate.stagingPos);
-  const harassTarget = parseHarassTarget(candidate.harassTarget);
+  if (candidate.buildHub !== undefined && buildHub === undefined) {
+    warnings.push('buildHub dropped: must be [cellX, cellY] with integers 0..255');
+  }
+  const stagingPos = parseStaging(candidate, cellPx, view);
+  if (hasStaging(candidate) && stagingPos === undefined) {
+    warnings.push('staging dropped: must be "stagingCell": [cellX, cellY] inside the map');
+  }
+  const harassTarget = parseHarass(candidate, cellPx, view, warnings);
 
   const directive: Directive = {
     armyTarget,
@@ -115,19 +131,27 @@ export function parseDirective(
     ...(stagingPos !== undefined ? { stagingPos } : {}),
     ...(harassTarget !== undefined ? { harassTarget } : {}),
   };
-  return { directive };
+  return { directive, warnings };
 }
 
-/**
- * Phase 68-B — parse an optional pixel-coord staging waypoint. Mirrors
- * parseBuildHub's robustness: invalid value → undefined, parent directive
- * still parses. Pixel coords are floats; just require finite numbers (no
- * integer constraint, no [0..255] cell range).
- */
-function parseStagingPos(
-  raw: unknown,
-): { x: number; y: number } | undefined {
-  if (raw === undefined) return undefined;
+function gasStarved(view: GameView): boolean {
+  let refineries = 0;
+  let factories = 0;
+  for (const e of view.myEntities) {
+    if (e.underConstruction) continue;
+    if (e.kind === 'refinery') refineries++;
+    else if (e.kind === 'factory') factories++;
+  }
+  return factories > 0 && factoriesSustained(refineries) === 0;
+}
+
+function inMap(c: Cell, view: GameView | undefined): boolean {
+  const w = view?.mapInfo.w ?? 256;
+  const h = view?.mapInfo.h ?? 256;
+  return c.cellX >= 0 && c.cellY >= 0 && c.cellX < w && c.cellY < h;
+}
+
+function parsePixelPair(raw: unknown): { x: number; y: number } | undefined {
   if (!isRecord(raw)) return undefined;
   const x = raw.x;
   const y = raw.y;
@@ -136,83 +160,89 @@ function parseStagingPos(
   return { x, y };
 }
 
-/**
- * Phase 68-B — parse an optional harass directive. Two valid shapes:
- *   { type: 'pos', pos: {x, y} }  — pixel coords
- *   { type: 'id',  targetId: N }  — non-negative integer entity id
- * Reject (drop silently) when both pos AND targetId are present (ambiguous),
- * when type is missing/unknown, or when the corresponding payload is
- * malformed. Parent directive still parses on rejection.
- */
-function parseHarassTarget(raw: unknown): HarassTarget | undefined {
-  if (raw === undefined) return undefined;
-  if (!isRecord(raw)) return undefined;
-  const type = raw.type;
-  if (typeof type !== 'string') return undefined;
+function hasStaging(c: Record<string, unknown>): boolean {
+  return c.stagingCell !== undefined || c.stagingPos !== undefined;
+}
 
-  // Reject the ambiguous "both shapes present" case explicitly. An LLM that
-  // emits both `pos` and `targetId` doesn't know which it wants — silently
-  // picking one would mask the bug; better to drop the whole field.
-  const hasPos = raw.pos !== undefined;
-  const hasTargetId = raw.targetId !== undefined;
-  if (hasPos && hasTargetId) return undefined;
-
-  if (type === 'pos') {
-    const pos = raw.pos;
-    if (!isRecord(pos)) return undefined;
-    const x = pos.x;
-    const y = pos.y;
-    if (typeof x !== 'number' || !Number.isFinite(x)) return undefined;
-    if (typeof y !== 'number' || !Number.isFinite(y)) return undefined;
-    return { type: 'pos', pos: { x, y } };
+function parseStaging(
+  c: Record<string, unknown>,
+  cellPx: number,
+  view: GameView | undefined,
+): { x: number; y: number } | undefined {
+  if (c.stagingCell !== undefined) {
+    const cell = asCellPair(c.stagingCell);
+    return cell !== null && inMap(cell, view) ? cellCenterPx(cell, cellPx) : undefined;
   }
-  if (type === 'id') {
-    const targetId = raw.targetId;
-    if (
-      typeof targetId !== 'number' ||
-      !Number.isFinite(targetId) ||
-      !Number.isInteger(targetId) ||
-      targetId < 0
-    ) {
+  return parsePixelPair(c.stagingPos);
+}
+
+function isEntityId(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0;
+}
+
+function parseHarass(
+  c: Record<string, unknown>,
+  cellPx: number,
+  view: GameView | undefined,
+  warnings: string[],
+): HarassTarget | undefined {
+  const raw = c.harass ?? c.harassTarget;
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) {
+    warnings.push('harass dropped: must be {"targetId": N} or {"cell": [x, y]}');
+    return undefined;
+  }
+  const hasId = raw.targetId !== undefined;
+  const hasPos = raw.cell !== undefined || raw.pos !== undefined;
+  if (hasId === hasPos) {
+    warnings.push('harass dropped: give exactly one of "targetId" or "cell"');
+    return undefined;
+  }
+  // The older `harassTarget` shape carried an explicit type tag; keep requiring it there.
+  if (c.harass === undefined && raw.type !== (hasId ? 'id' : 'pos')) {
+    warnings.push('harass dropped: use "harass": {"targetId": N} or {"cell": [x, y]}');
+    return undefined;
+  }
+  if (hasId) {
+    if (!isEntityId(raw.targetId)) {
+      warnings.push('harass dropped: targetId must be a non-negative integer');
       return undefined;
     }
-    return { type: 'id', targetId };
+    if (view !== undefined && !view.visibleEnemies.some((e) => e.id === raw.targetId)) {
+      warnings.push(`harass dropped: #${raw.targetId} is not a living enemy`);
+      return undefined;
+    }
+    return { type: 'id', targetId: raw.targetId };
   }
-  return undefined;
+  if (raw.cell !== undefined) {
+    const cell = asCellPair(raw.cell);
+    if (cell === null || !inMap(cell, view)) {
+      warnings.push('harass dropped: cell must be [cellX, cellY] inside the map');
+      return undefined;
+    }
+    return { type: 'pos', pos: cellCenterPx(cell, cellPx) };
+  }
+  const pos = parsePixelPair(raw.pos);
+  if (pos === undefined) {
+    warnings.push('harass dropped: malformed position');
+    return undefined;
+  }
+  return { type: 'pos', pos };
 }
 
-/**
- * Phase 67 — parse the optional buildHub field. Returns the hub when valid,
- * undefined otherwise. Never rejects the parent directive; an invalid hub is
- * silently dropped (Commander may simply have hallucinated bad coords). Cells
- * must be integers within [0, 255].
- */
-function parseBuildHub(
+function parseBuildHub(raw: unknown): { cellX: number; cellY: number } | undefined {
+  const cell = asCellPair(raw);
+  if (cell === null) return undefined;
+  if (cell.cellX < 0 || cell.cellX > 255 || cell.cellY < 0 || cell.cellY > 255) return undefined;
+  return cell;
+}
+
+function parseArmyTarget(
   raw: unknown,
-): { cellX: number; cellY: number } | undefined {
-  if (raw === undefined) return undefined;
-  if (!isRecord(raw)) return undefined;
-  const cellX = raw.cellX;
-  const cellY = raw.cellY;
-  if (!isCellCoord(cellX)) return undefined;
-  if (!isCellCoord(cellY)) return undefined;
-  return { cellX, cellY };
-}
-
-function isCellCoord(v: unknown): v is number {
-  return (
-    typeof v === 'number' &&
-    Number.isFinite(v) &&
-    Number.isInteger(v) &&
-    v >= 0 &&
-    v <= 255
-  );
-}
-
-function parseArmyTarget(raw: unknown): ArmyTarget | string {
-  if (!isRecord(raw)) {
-    return `armyTarget must be an object (got ${describe(raw)})`;
-  }
+  cellPx: number,
+  view: GameView | undefined,
+): ArmyTarget | string {
+  if (!isRecord(raw)) return `armyTarget must be an object (got ${describe(raw)})`;
   const type = raw.type;
   if (typeof type !== 'string') {
     return `armyTarget.type must be a string (got ${describe(type)})`;
@@ -224,44 +254,37 @@ function parseArmyTarget(raw: unknown): ArmyTarget | string {
       return { type: 'defend' };
     case 'attack': {
       const targetId = raw.targetId;
-      if (
-        typeof targetId !== 'number' ||
-        !Number.isFinite(targetId) ||
-        !Number.isInteger(targetId) ||
-        targetId < 0
-      ) {
+      if (!isEntityId(targetId)) {
         return `armyTarget.targetId must be a non-negative integer (got ${describe(targetId)})`;
+      }
+      if (view !== undefined && !view.visibleEnemies.some((e) => e.id === targetId)) {
+        return `armyTarget.targetId ${targetId} is not a living enemy; use an id listed under Enemy bases`;
       }
       return { type: 'attack', targetId };
     }
     case 'attackMove': {
+      if (raw.cell !== undefined) {
+        const cell = asCellPair(raw.cell);
+        if (cell === null || !inMap(cell, view)) {
+          return 'armyTarget.cell must be [cellX, cellY] inside the map';
+        }
+        return { type: 'attackMove', pos: cellCenterPx(cell, cellPx) };
+      }
       const pos = raw.pos;
       if (!isRecord(pos)) {
         return `armyTarget.pos must be an object {x,y} (got ${describe(pos)})`;
       }
-      const x = pos.x;
-      const y = pos.y;
-      if (typeof x !== 'number' || !Number.isFinite(x)) {
-        return `armyTarget.pos.x must be a finite number (got ${describe(x)})`;
+      if (typeof pos.x !== 'number' || !Number.isFinite(pos.x)) {
+        return `armyTarget.pos.x must be a finite number (got ${describe(pos.x)})`;
       }
-      if (typeof y !== 'number' || !Number.isFinite(y)) {
-        return `armyTarget.pos.y must be a finite number (got ${describe(y)})`;
+      if (typeof pos.y !== 'number' || !Number.isFinite(pos.y)) {
+        return `armyTarget.pos.y must be a finite number (got ${describe(pos.y)})`;
       }
-      return { type: 'attackMove', pos: { x, y } };
+      return { type: 'attackMove', pos: { x: pos.x, y: pos.y } };
     }
     default:
       return `armyTarget.type must be one of idle/defend/attack/attackMove (got "${type}")`;
   }
-}
-
-function stripFence(raw: string): string {
-  const fence = /```(?:json)?\s*([\s\S]*?)\s*```/m.exec(raw);
-  if (fence) return fence[1].trim();
-  return raw.trim();
-}
-
-function isRecord(raw: unknown): raw is Record<string, unknown> {
-  return typeof raw === 'object' && raw !== null && !Array.isArray(raw);
 }
 
 function describe(v: unknown): string {

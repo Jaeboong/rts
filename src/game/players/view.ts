@@ -1,6 +1,7 @@
 import { CELL, GRID_H, GRID_W, type Entity, type Team } from '../../types';
+import { canPlace } from '../commands';
 import { incomePerMin } from '../income-tracker';
-import type { World } from '../world';
+import { inBounds, type World } from '../world';
 
 import type { BuildViewOpts, GameView, ViewEntity } from './types';
 
@@ -50,11 +51,21 @@ export function buildView(
       minerals: incomePerMin(world.incomeTracker, team, 'minerals'),
       gas: incomePerMin(world.incomeTracker, team, 'gas'),
     },
+    isFootprintFree: (cellX, cellY, w, h) =>
+      inBounds(cellX, cellY) &&
+      inBounds(cellX + w - 1, cellY + h - 1) &&
+      canPlace(world, cellX, cellY, w, h),
   };
 }
 
 function sanitize(e: Entity): ViewEntity {
-  const out: ViewEntity = {
+  const head = e.productionQueue?.[0];
+  const cmd = e.command;
+  const target =
+    cmd && (cmd.type === 'move' || cmd.type === 'attackMove')
+      ? { x: cmd.target.x, y: cmd.target.y }
+      : undefined;
+  return {
     id: e.id,
     kind: e.kind,
     team: e.team,
@@ -64,8 +75,13 @@ function sanitize(e: Entity): ViewEntity {
     cellX: e.cellX,
     cellY: e.cellY,
     underConstruction: e.underConstruction,
-    commandType: e.command?.type,
+    commandType: cmd?.type,
     lastDamageBy: e.lastDamageBy,
+    queueLength: e.productionQueue?.length,
+    producing: head?.produces,
+    producingRemainingSec: head?.remainingSeconds,
+    rally: e.rallyPoint ? { x: e.rallyPoint.x, y: e.rallyPoint.y } : undefined,
+    commandTarget: target,
+    remaining: e.remaining,
   };
-  return out;
 }

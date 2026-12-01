@@ -3,6 +3,7 @@ import type { Team } from '../../types';
 import { CommanderAgent } from './agents/commander';
 import type { Agent, AgentRunContext, Directive } from './agents/types';
 import { DEFAULT_DIRECTIVE } from './agents/types';
+import { LossWindow } from './prompts/loss-window';
 import type {
   AICommand,
   CommandResult,
@@ -49,6 +50,7 @@ export class MultiAgentPlayer implements Player {
   private readonly nowFn: () => number;
   private directive: Directive = DEFAULT_DIRECTIVE;
   private pending: PendingDispatch[] = [];
+  private readonly losses = new LossWindow();
   private onAfterTickCb: ((view: GameView) => void) | null = null;
 
   constructor(team: Team, opts: MultiAgentPlayerOpts = {}) {
@@ -80,7 +82,12 @@ export class MultiAgentPlayer implements Player {
     }
 
     const now = this.nowFn();
-    const ctx: AgentRunContext = { view, directive: this.directive };
+    this.losses.update(view);
+    const ctx: AgentRunContext = {
+      view,
+      directive: this.directive,
+      recent: this.losses.summary(),
+    };
     const out: AICommand[] = [];
     const pending: PendingDispatch[] = [];
 

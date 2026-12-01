@@ -1,96 +1,65 @@
-import { EventTracker } from '../event-tracker';
-import type { PromptContext } from '../prompt';
 import { buildCommanderPrompt } from '../prompts/commander-prompt';
-import { summarizeState } from '../state-summary';
 import type { GameView, LLMExchange } from '../types';
-import type { Team } from '../../../types';
 
+import { ExchangeLog, commanderSignature } from './agent-core';
+import { ChatClient, type ChatClientOpts } from './chat-client';
 import { parseDirective } from './directive-parser';
+import { Pacer, type Pacing } from './pacing';
 import commanderSystemPromptText from './system-prompts/commander.md?raw';
 import type { Agent, AgentEffort, AgentRunContext, Directive } from './types';
-import { openclawHeaders } from '../llm-options';
 
-export interface CommanderAgentOpts {
-  /** Injectable fetch for tests; defaults to globalThis.fetch.bind(globalThis). */
-  readonly fetchFn?: typeof fetch;
+export interface CommanderAgentOpts extends ChatClientOpts {
   /** Injectable clock; defaults to performance.now. Used for exchange timestamps. */
   readonly nowFn?: () => number;
-  /** OpenAI-compatible model id. Default reads VITE_OPENCLAW_AGENT_ID. */
-  readonly model?: string;
-  /** Upstream provider model (e.g. openai-codex/gpt-5.4) sent as the gateway override header. */
-  readonly upstreamModel?: string;
-  /** Endpoint URL. Default '/api/openclaw'. */
-  readonly endpoint?: string;
-  /** Directive-history depth. Default 5. */
+  /** Directive-history depth. Default 6. */
   readonly historyDepth?: number;
   /** Override the system prompt at construction (tests, fixtures). */
   readonly systemPromptText?: string;
-  /**
-   * Team perspective for the EventTracker (controls "my deaths" attribution).
-   * Default 'enemy' — matches MultiAgentPlayer's expected enemy-AI usage. Tests
-   * leave it at the default; main.ts will pass the player's actual team.
-   */
-  readonly team?: Team;
+  readonly pacing?: Pacing;
 }
 
-interface OpenAIChatCompletion {
-  readonly choices?: ReadonlyArray<{
-    readonly message?: { readonly content?: string };
-  }>;
-  readonly error?: { readonly message?: string } | string;
-}
-
-const REQUEST_TIMEOUT_MS = 120000;
-
-type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+// 5s floor between calls, 25s heartbeat: strategy rarely changes faster, and
+// spacing calls leaves room to run this agent at a high thinking level.
+const DEFAULT_PACING: Pacing = { minGapTicks: 100, heartbeatTicks: 500 };
 
 /**
- * Commander agent — Phase 64-D. Strategic-only. Chain-fire (no heartbeat
- * throttle, single-channel inFlight gate); fires a Chat Completions request
- * with reasoning_effort='high' and a Commander-only user prompt. Parses the
- * response as a Directive (NOT an AICommand list) and updates `latestDirective`
- * + `directiveHistory`. Emits NO AICommands — `tick()` always returns `[]`.
- *
- * The orchestrator (MultiAgentPlayer) polls `latestDirective()` each tick and
- * pushes the value into its held directive, which the Production/Combat agents
- * then read out of their AgentRunContext.
+ * Commander agent. Strategic only: asks the model for a Directive when the
+ * strategic picture changes, parses and validates it against the live view,
+ * and exposes it through `latestDirective()` for the orchestrator to hand to
+ * the Production and Combat agents. Emits no commands itself.
  */
 export class CommanderAgent implements Agent {
   readonly name = 'commander';
   readonly effort: AgentEffort = 'high';
 
-  private readonly fetchFn: typeof fetch;
+  private readonly client: ChatClient;
   private readonly nowFn: () => number;
-  private readonly model: string;
-  private readonly upstreamModel: string | undefined;
-  private readonly endpoint: string;
   private readonly historyDepth: number;
   private readonly systemPromptText: string;
-  private readonly historyCap = 10;
-  private readonly eventTracker: EventTracker;
+  private readonly pacer: Pacer;
+  private readonly log = new ExchangeLog();
 
   private inFlight = false;
-  private exchanges: LLMExchange[] = [];
   private latest: Directive | null = null;
   private history: Directive[] = [];
-  private inflightTickAtRequest = 0;
+  private feedback: readonly string[] = [];
+  private latestView: GameView | null = null;
 
   constructor(opts: CommanderAgentOpts = {}) {
-    this.fetchFn = opts.fetchFn ?? defaultFetch();
+    this.client = new ChatClient('commander', opts);
     this.nowFn = opts.nowFn ?? (() => performance.now());
-    this.model = opts.model ?? defaultModel();
-    this.upstreamModel = opts.upstreamModel;
-    this.endpoint = opts.endpoint ?? '/api/openclaw';
-    this.historyDepth = opts.historyDepth ?? 5;
+    this.historyDepth = opts.historyDepth ?? 6;
     this.systemPromptText = opts.systemPromptText ?? commanderSystemPromptText;
-    this.eventTracker = new EventTracker(opts.team ?? 'enemy');
+    this.pacer = new Pacer(opts.pacing ?? DEFAULT_PACING);
   }
 
   tick(_now: number, ctx: AgentRunContext): readonly [] {
-    if (!this.inFlight) {
-      this.inflightTickAtRequest = ctx.view.tick;
-      void this.requestDirective(ctx);
-    }
+    this.latestView = ctx.view;
+    if (this.inFlight) return [];
+    const signature = commanderSignature(ctx.view, this.latest);
+    if (!this.pacer.shouldFire(ctx.view.tick, signature)) return [];
+    this.pacer.markFired(ctx.view.tick, signature);
+    void this.requestDirective(ctx);
     return [];
   }
 
@@ -99,7 +68,7 @@ export class CommanderAgent implements Agent {
   }
 
   recentExchanges(): readonly LLMExchange[] {
-    return this.exchanges;
+    return this.log.recent();
   }
 
   /** Most recently parsed directive, or null until the first valid response. */
@@ -107,141 +76,49 @@ export class CommanderAgent implements Agent {
     return this.latest;
   }
 
-  /** Past N successfully parsed directives, oldest → newest. */
+  /** Past successfully parsed directives, oldest → newest. */
   directiveHistory(): readonly Directive[] {
     return this.history;
   }
 
   private async requestDirective(ctx: AgentRunContext): Promise<void> {
     this.inFlight = true;
-    const promptCtx = this.buildPromptCtx(ctx.view);
-    const userPrompt = buildCommanderPrompt(ctx.view, promptCtx, this.history);
-    const exchange: Mutable<LLMExchange> = {
-      tickAtRequest: ctx.view.tick,
-      requestedAtMs: this.nowFn(),
-      respondedAtMs: null,
-      prompt: userPrompt,
-      rawResponse: null,
-      parsedCount: 0,
-      status: 'pending',
-    };
-    this.pushExchange(exchange);
+    const tickAtRequest = ctx.view.tick;
+    const prompt = buildCommanderPrompt(ctx.view, {
+      history: this.history,
+      recent: ctx.recent,
+      feedback: this.feedback,
+    });
+    const exchange = this.log.open(tickAtRequest, this.nowFn(), prompt);
     try {
-      const r = await this.fetchCommander(userPrompt);
+      const result = await this.client.complete(this.systemPromptText, prompt, this.effort);
       exchange.respondedAtMs = this.nowFn();
-      if (!r.ok) {
-        const detail = await safeReadText(r);
-        console.warn(`[commander-agent] HTTP ${r.status} — ${detail}`);
+      if (!result.ok) {
         exchange.status = 'error';
-        exchange.error = `HTTP ${r.status}`;
+        exchange.error = result.error;
         return;
       }
-      const data = (await r.json()) as OpenAIChatCompletion;
-      const errorMsg = extractErrorMessage(data);
-      if (errorMsg !== null) {
-        console.warn('[commander-agent] response error', errorMsg);
-        exchange.status = 'error';
-        exchange.error = errorMsg;
-        return;
-      }
-      const content = extractContent(data);
-      exchange.rawResponse = content;
-      if (content.length === 0) {
+      exchange.rawResponse = result.content;
+      if (result.content.length === 0) {
         exchange.status = 'error';
         exchange.error = 'empty response';
+        this.feedback = ['your last reply was empty; reply with one directive JSON object'];
         return;
       }
-      const parsed = parseDirective(content, this.inflightTickAtRequest);
+      const parsed = parseDirective(result.content, tickAtRequest, this.latestView ?? ctx.view);
       if (parsed.directive === null) {
         exchange.status = 'error';
         exchange.error = parsed.reason ?? 'directive parse failed';
+        this.feedback = [`your last directive was rejected: ${exchange.error}`];
         return;
       }
       exchange.parsedCount = 1;
       exchange.status = 'ok';
+      this.feedback = parsed.warnings;
       this.latest = parsed.directive;
       this.history = [...this.history, parsed.directive].slice(-this.historyDepth);
-    } catch (err) {
-      console.warn('[commander-agent] request failed', err);
-      exchange.respondedAtMs = this.nowFn();
-      exchange.status = 'error';
-      exchange.error = err instanceof Error ? err.message : String(err);
     } finally {
       this.inFlight = false;
     }
-  }
-
-  private buildPromptCtx(view: GameView): PromptContext {
-    const summary = summarizeState(view);
-    const events = this.eventTracker.update(view);
-    return {
-      summary,
-      recentEventsBrief: events.brief,
-      recentEventsDetailed: events.detailed,
-      mode: 'autonomous' as const,
-    };
-  }
-
-  private async fetchCommander(userPrompt: string): Promise<Response> {
-    return this.fetchFn(this.endpoint, {
-      method: 'POST',
-      headers: openclawHeaders(this.upstreamModel),
-      body: JSON.stringify({
-        model: this.model,
-        messages: [
-          { role: 'system', content: this.systemPromptText },
-          { role: 'user', content: userPrompt },
-        ],
-        // Commander's strategic reasoning warrants the highest effort. Same
-        // gateway-forwarding assumption as Production/Combat — if the gateway
-        // strips this top-level field, we silently fall back to default.
-        reasoning_effort: 'high',
-        stream: false,
-        timeoutMs: REQUEST_TIMEOUT_MS,
-      }),
-    });
-  }
-
-  private pushExchange(e: LLMExchange): void {
-    this.exchanges = [e, ...this.exchanges].slice(0, this.historyCap);
-  }
-}
-
-function defaultFetch(): typeof fetch {
-  if (typeof globalThis.fetch !== 'function') {
-    throw new Error('CommanderAgent: globalThis.fetch unavailable; pass opts.fetchFn');
-  }
-  return globalThis.fetch.bind(globalThis);
-}
-
-function defaultModel(): string {
-  const envModel =
-    typeof import.meta !== 'undefined' &&
-    typeof import.meta.env === 'object' &&
-    import.meta.env !== null &&
-    typeof import.meta.env.VITE_OPENCLAW_AGENT_ID === 'string'
-      ? import.meta.env.VITE_OPENCLAW_AGENT_ID
-      : '';
-  return envModel.length > 0 ? envModel : 'openclaw/default';
-}
-
-function extractContent(data: OpenAIChatCompletion): string {
-  const choice = data.choices?.[0];
-  const content = choice?.message?.content;
-  return typeof content === 'string' ? content : '';
-}
-
-function extractErrorMessage(data: OpenAIChatCompletion): string | null {
-  if (!data.error) return null;
-  if (typeof data.error === 'string') return data.error;
-  if (typeof data.error.message === 'string') return data.error.message;
-  return 'unknown error';
-}
-
-async function safeReadText(r: Response): Promise<string> {
-  try {
-    return (await r.text()).slice(0, 200);
-  } catch {
-    return '<unreadable>';
   }
 }

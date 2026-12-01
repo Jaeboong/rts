@@ -1,305 +1,156 @@
+import { BUILDING_DEFS, UNIT_DEFS } from '../../balance';
 import type { Directive } from '../agents/types';
-import { formatDecisionHistory } from '../decision-history';
-import type { PromptContext } from '../prompt';
 import type { GameView, ViewEntity } from '../types';
 
-import { MINIMAP_COLS, MINIMAP_ROWS, renderMinimap } from './minimap';
+import { groupBases, hostilesNear } from './bases';
+import { appendFeedback, resolveArmyTarget, unitsWithin } from './common';
+import {
+  MILITARY_KINDS,
+  centerCell,
+  chebyshev,
+  fmtCell,
+  formatClock,
+  formatComposition,
+  pxToCell,
+} from './geometry';
+import { formatLossLine, type LossSummary } from './loss-window';
+import { buildSquads, type Squad } from './squads';
 
-const MILITARY_KINDS: ReadonlySet<string> = new Set([
-  'marine',
-  'tank',
-  'tank-light',
-  'medic',
-]);
-const ALL_BUILDING_KINDS: ReadonlySet<string> = new Set([
-  'commandCenter',
-  'supplyDepot',
-  'barracks',
-  'factory',
-  'refinery',
-  'turret',
-]);
-const PRODUCTION_BUILDING_KINDS: ReadonlySet<string> = new Set([
-  'commandCenter',
-  'supplyDepot',
-  'barracks',
-  'factory',
-  'refinery',
-]);
-const ENEMY_MILITARY_KINDS: ReadonlySet<string> = new Set([
-  'marine',
-  'tank',
-  'tank-light',
-  'enemyDummy',
-]);
+export const STAGING_ARRIVED_PCT = 70;
+const STAGING_RADIUS_CELLS = 10;
+const ARRIVED_CELLS = 5;
 
-// Phase 65 — under_attack alarm tunables.
-// PROXIMITY_CELLS = 10 matches the marine attackRange (10 cells); any closer
-// and the enemy is already within firing range of our entity.
-// MAX_ALARMS caps the alarm list at 5 to keep prompt size predictable.
-const UNDER_ATTACK_PROXIMITY_CELLS = 10;
-const UNDER_ATTACK_MAX_ALARMS = 5;
+export interface CombatPromptInput {
+  readonly recent?: LossSummary;
+  readonly feedback?: readonly string[];
+}
 
-/**
- * Combat-only projection of the GameView. Worker entities, mineral/gas nodes,
- * and production buildings (depots / barracks / factories / refineries) are
- * intentionally OMITTED — Combat agent commands only military units, so seeing
- * the economy is just prompt noise. A single Economy summary line preserves
- * the situational awareness without enumerating worker IDs.
- *
- * Final section is the Commander's Directive — Combat reads armyTarget /
- * defensePosture out of this and translates them into move/attack/attackMove
- * commands.
- */
+export interface CombatPrompt {
+  readonly text: string;
+  readonly squads: readonly Squad[];
+}
+
+// Squad-level view: the engine groups units and reports position, health,
+// current destination and contact, so prompt and reply size stay flat however
+// large the army is. The returned squads are the membership snapshot the
+// parser resolves labels against.
 export function buildCombatPrompt(
   view: GameView,
-  ctx: PromptContext,
   directive: Directive,
-): string {
-  const lines: string[] = [];
-
-  appendContextHeader(lines, ctx);
-
-  lines.push(`Tick: ${view.tick}`);
-  lines.push(`Minerals: ${view.resources.minerals}`);
-  lines.push(`Gas: ${view.resources.gas}`);
-  lines.push(`Map: ${view.mapInfo.w}x${view.mapInfo.h} cells (cellPx=${view.mapInfo.cellPx})`);
-  lines.push('');
-
-  // Phase 65 — under_attack alarms FIRST so combat sees threats before unit lists.
-  appendUnderAttackAlarms(lines, view);
-
-  const myMilitary = sortById(view.myEntities.filter((e) => MILITARY_KINDS.has(e.kind)));
-  lines.push(`My military (${myMilitary.length}):`);
-  for (const e of myMilitary) {
-    lines.push(`- ${formatEntity(e, view.mapInfo.cellPx)}`);
-  }
-  lines.push('');
-
-  const myBuildings = sortById(
-    view.myEntities.filter((e) => ALL_BUILDING_KINDS.has(e.kind)),
-  );
-  lines.push(
-    `My buildings (${myBuildings.length}) (read-only — production agent owns these, you cannot command them):`,
-  );
-  for (const e of myBuildings) {
-    lines.push(`- ${formatEntity(e, view.mapInfo.cellPx)}`);
-  }
-  lines.push('');
-
-  const enemyMilitary = sortById(
-    view.visibleEnemies.filter(
-      (e) => MILITARY_KINDS.has(e.kind) || e.kind === 'enemyDummy',
-    ),
-  );
-  lines.push(`Enemy military (${enemyMilitary.length}):`);
-  for (const e of enemyMilitary) {
-    lines.push(`- ${formatEntity(e, view.mapInfo.cellPx)}`);
-  }
-  lines.push('');
-
-  const enemyBuildings = sortById(
-    view.visibleEnemies.filter((e) => isBuildingKind(e.kind)),
-  );
-  lines.push(`Enemy buildings (${enemyBuildings.length}):`);
-  for (const e of enemyBuildings) {
-    lines.push(`- ${formatEntity(e, view.mapInfo.cellPx)}`);
-  }
-  lines.push('');
-
-  // Phase 68-A — turrets are obstacles to avoid; surface them on a focused
-  // line so the agent doesn't have to scan the buildings list to find them.
-  const enemyTurrets = enemyBuildings.filter((e) => e.kind === 'turret');
-  lines.push(`Enemy turrets (${enemyTurrets.length}):`);
-  for (const e of enemyTurrets) {
-    lines.push(`- ${formatEntity(e, view.mapInfo.cellPx)}`);
-  }
-  lines.push('');
-
-  lines.push(formatEconomySummary(view));
-  lines.push('');
-
-  lines.push(`Minimap ${MINIMAP_COLS}x${MINIMAP_ROWS} (M=mine, E=enemy, R=resource, .=empty):`);
-  for (const row of renderMinimap(view)) lines.push(row);
-  lines.push('');
-
-  appendDecisionsAndNotes(lines, ctx);
-
-  appendDirective(lines, directive);
-
-  lines.push('');
-  lines.push('Reply with a JSON array of military commands (move/attack/attackMove on non-worker units only).');
-  return lines.join('\n');
-}
-
-function appendContextHeader(lines: string[], ctx: PromptContext): void {
-  if (ctx.recentEventsBrief) {
-    lines.push('### Recent Events (last ~5s)');
-    lines.push(ctx.recentEventsBrief);
-    lines.push('');
-  }
-  if (ctx.recentEventsDetailed) {
-    lines.push('### Detailed Combat Report (last 30s)');
-    lines.push(ctx.recentEventsDetailed);
-    lines.push('');
-  }
-}
-
-function appendDecisionsAndNotes(lines: string[], ctx: PromptContext): void {
-  if (ctx.decisions && ctx.decisions.length > 0) {
-    lines.push(`--- Your last ${ctx.decisions.length} decisions ---`);
-    lines.push(formatDecisionHistory(ctx.decisions));
-    lines.push('');
-  }
-  if (ctx.notes && ctx.notes.length > 0) {
-    lines.push('--- Notes ---');
-    for (const n of ctx.notes) lines.push(`- ${n}`);
-    lines.push('');
-  }
-}
-
-// Phase 65 — emit a top-N "under_attack" list. For each our entity, count the
-// nearest enemy military unit within UNDER_ATTACK_PROXIMITY_CELLS; entities
-// with at least one near-enemy become alarms. Sorted by closest enemy first
-// (most urgent), capped at UNDER_ATTACK_MAX_ALARMS lines. If none qualify,
-// the section is suppressed entirely to avoid prompt noise.
-function appendUnderAttackAlarms(lines: string[], view: GameView): void {
+  input: CombatPromptInput = {},
+): CombatPrompt {
   const cellPx = view.mapInfo.cellPx;
-  const enemies = view.visibleEnemies.filter((e) =>
-    ENEMY_MILITARY_KINDS.has(e.kind),
+  const myArmy = view.myEntities.filter((e) => MILITARY_KINDS.has(e.kind));
+  const enemyArmy = view.visibleEnemies.filter(
+    (e) => MILITARY_KINDS.has(e.kind) || e.kind === 'enemyDummy',
   );
-  if (enemies.length === 0) return;
+  const squads = buildSquads(myArmy, enemyArmy, cellPx, 'ABCDEFGH');
+  const enemyGroups = buildSquads(enemyArmy, myArmy, cellPx, 'abcdefgh');
+  const mine = groupBases(view.myEntities, cellPx, 'B');
+  const theirs = groupBases(view.visibleEnemies, cellPx, 'E');
 
-  interface Alarm {
-    readonly entity: ViewEntity;
-    readonly nearestDist: number;
-    readonly count: number;
-    readonly nearestKind: string;
-  }
-  const alarms: Alarm[] = [];
-  for (const own of view.myEntities) {
-    if (own.kind === 'mineralNode' || own.kind === 'gasGeyser') continue;
-    let count = 0;
-    let nearestDist = Infinity;
-    let nearestKind = '';
-    // own.pos is the building center (entities.ts uses footprint center for
-    // buildings; for units it's the unit position). Either way pos is the
-    // correct anchor for cell-distance math.
-    for (const enemy of enemies) {
-      const dxCells = (enemy.pos.x - own.pos.x) / cellPx;
-      const dyCells = (enemy.pos.y - own.pos.y) / cellPx;
-      const distCells = Math.sqrt(dxCells * dxCells + dyCells * dyCells);
-      if (distCells > UNDER_ATTACK_PROXIMITY_CELLS) continue;
-      count += 1;
-      if (distCells < nearestDist) {
-        nearestDist = distCells;
-        nearestKind = enemy.kind;
-      }
-    }
-    if (count > 0) {
-      alarms.push({ entity: own, nearestDist, count, nearestKind });
-    }
-  }
-  if (alarms.length === 0) return;
-  alarms.sort((a, b) => a.nearestDist - b.nearestDist);
-  const cap = Math.min(UNDER_ATTACK_MAX_ALARMS, alarms.length);
-  for (let i = 0; i < cap; i++) {
-    const a = alarms[i];
-    const cellX = a.entity.cellX ?? Math.floor(a.entity.pos.x / cellPx);
-    const cellY = a.entity.cellY ?? Math.floor(a.entity.pos.y / cellPx);
-    const distInt = Math.round(a.nearestDist);
+  const lines: string[] = [`Time ${formatClock(view.tick)} | ${formatRanges(cellPx)}`];
+  appendOrders(lines, view, directive, myArmy);
+  lines.push('');
+
+  lines.push('My squads:');
+  if (squads.length === 0) lines.push('  (no military units)');
+  for (const s of squads) lines.push(`  ${formatSquad(s)}`);
+  lines.push('Enemy groups:');
+  if (enemyGroups.length === 0) lines.push('  (none seen)');
+  for (const g of enemyGroups) {
     lines.push(
-      `⚠️ under_attack: ${a.entity.kind} #${a.entity.id} at (${cellX},${cellY}) — ${a.count} enemy ${a.nearestKind}${a.count === 1 ? '' : 's'} within ${distInt} cells`,
+      `  ${g.label}: ${formatComposition(g.counts)} at ${fmtCell(g.center)}${g.destination ? `, moving to ${fmtCell(g.destination)}` : ''}`,
     );
   }
-  lines.push('');
+
+  const turrets = view.visibleEnemies.filter((e) => e.kind === 'turret');
+  if (turrets.length > 0) {
+    lines.push(
+      `Enemy turrets: ${turrets.map((t) => fmtCell(centerCell(t, cellPx))).join(' ')}`,
+    );
+  }
+  if (theirs.bases.length > 0) {
+    lines.push(
+      `Enemy bases: ${theirs.bases.map((b) => `${b.label} ${fmtCell(b.center)}`).join(' | ')}`,
+    );
+  }
+  lines.push(
+    `My bases: ${
+      mine.bases.length > 0
+        ? mine.bases
+            .map((b) => {
+              const n = hostilesNear(b.center, enemyArmy, cellPx);
+              return `${b.label} ${fmtCell(b.center)}${n > 0 ? ` UNDER ATTACK by ${n}` : ''}`;
+            })
+            .join(' | ')
+        : 'none'
+    }`,
+  );
+  const loss = formatLossLine(input.recent);
+  if (loss) lines.push(loss);
+  appendFeedback(lines, input.feedback);
+  return { text: lines.join('\n'), squads };
 }
 
+function formatRanges(cellPx: number): string {
+  const range = (px: number | undefined): number => Math.round((px ?? 0) / cellPx);
+  return `attack range in cells: marine ${range(UNIT_DEFS.marine.attackRange)}, tank ${range(UNIT_DEFS.tank.attackRange)}, tank-light ${range(UNIT_DEFS['tank-light'].attackRange)}, enemy turret ${range(BUILDING_DEFS.turret.attackRange)}`;
+}
 
-function appendDirective(lines: string[], d: Directive): void {
-  lines.push("--- Commander's Directive ---");
+function appendOrders(
+  lines: string[],
+  view: GameView,
+  d: Directive,
+  myArmy: readonly ViewEntity[],
+): void {
+  const cellPx = view.mapInfo.cellPx;
   if (d.setAtTick === -1) {
-    lines.push('(no directive yet — using defaults; default armyTarget=idle)');
+    lines.push('Orders: none yet. Hold near own bases and answer attacks.');
     return;
   }
-  lines.push(`armyTarget: ${formatArmyTarget(d.armyTarget)}`);
-  // Phase 68-B — stagingPos surfaces BEFORE defensePosture so the model sees
-  // the tactical sequencing hint near armyTarget. Pixel coords; combat agent
-  // is expected to attackMove the main body here first, then push to
-  // armyTarget once the cluster arrives.
-  if (d.stagingPos !== undefined) {
+  lines.push(`Orders: ${resolveArmyTarget(d.armyTarget, view).text} | posture ${d.defensePosture}`);
+  if (d.stagingPos) {
+    const cell = pxToCell(d.stagingPos, cellPx);
+    const there = unitsWithin(myArmy, cell, STAGING_RADIUS_CELLS, cellPx);
+    const pct = myArmy.length > 0 ? Math.round((there / myArmy.length) * 100) : 0;
+    const verdict = pct >= STAGING_ARRIVED_PCT ? 'READY: push to the target' : 'HOLD: keep gathering here';
     lines.push(
-      `stagingPos: { x: ${d.stagingPos.x}, y: ${d.stagingPos.y} } (army stage here before pushing — gather ~70% then push to armyTarget)`,
+      `  staging ${fmtCell(cell)}: ${there}/${myArmy.length} gathered (${pct}%) -> ${verdict}`,
     );
   }
-  if (d.harassTarget !== undefined) {
-    lines.push(`harassTarget: ${formatHarassTarget(d.harassTarget)}`);
+  if (d.harassTarget) {
+    const h = d.harassTarget;
+    if (h.type === 'pos') {
+      lines.push(`  harass: send a small fast detachment to ${fmtCell(pxToCell(h.pos, cellPx))}`);
+    } else {
+      const e = view.visibleEnemies.find((x) => x.id === h.targetId);
+      lines.push(
+        e
+          ? `  harass: send a small fast detachment at ${e.kind} #${e.id} ${fmtCell(centerCell(e, cellPx))}`
+          : `  harass: target #${h.targetId} is destroyed, skip`,
+      );
+    }
   }
-  lines.push(`defensePosture: ${d.defensePosture}`);
-  if (d.notes !== undefined && d.notes.length > 0) {
-    lines.push(`notes: ${d.notes}`);
+  if (d.notes) lines.push(`  note: ${d.notes}`);
+}
+
+function formatSquad(s: Squad): string {
+  const total = s.unitIds.length;
+  let state: string;
+  if (s.destination) {
+    const dist = chebyshev(s.center, s.destination);
+    state =
+      dist <= ARRIVED_CELLS
+        ? `at destination ${fmtCell(s.destination)}`
+        : `moving to ${fmtCell(s.destination)}, ${dist} cells left`;
+  } else if (s.idle === total) {
+    state = 'idle';
+  } else if (s.idle === 0) {
+    state = 'busy, no single destination';
+  } else {
+    state = `${s.idle} of ${total} idle`;
   }
-  if (d.buildHub !== undefined) {
-    lines.push(
-      `buildHub: cellX=${d.buildHub.cellX}, cellY=${d.buildHub.cellY} (production cluster — staging area)`,
-    );
-  }
-  lines.push(`setAtTick: ${d.setAtTick}`);
+  const contact = s.hostilesNear > 0 ? `, IN CONTACT with ${s.hostilesNear} enemy` : '';
+  return `${s.label}: ${formatComposition(s.counts)} at ${fmtCell(s.center)} hp ${s.hpPct}% | ${state}${contact}`;
 }
-
-function formatHarassTarget(h: NonNullable<Directive['harassTarget']>): string {
-  if (h.type === 'pos') {
-    return `{ type: 'pos', pos: { x: ${h.pos.x}, y: ${h.pos.y} } } (detach 6-8 units to harass — engine auto-retreats them)`;
-  }
-  return `{ type: 'id', targetId: ${h.targetId} } (detach 6-8 units to harass that entity — engine auto-retreats them)`;
-}
-
-function formatArmyTarget(t: Directive['armyTarget']): string {
-  switch (t.type) {
-    case 'attack':
-      return `{ type: 'attack', targetId: ${t.targetId} }`;
-    case 'attackMove':
-      return `{ type: 'attackMove', pos: { x: ${t.pos.x}, y: ${t.pos.y} } }`;
-    case 'defend':
-      return "{ type: 'defend' }";
-    case 'idle':
-      return "{ type: 'idle' }";
-  }
-}
-
-function formatEconomySummary(view: GameView): string {
-  let workers = 0;
-  let ccs = 0;
-  let supplyDepots = 0;
-  let barracks = 0;
-  let factories = 0;
-  let refineries = 0;
-  for (const e of view.myEntities) {
-    if (e.kind === 'worker') workers++;
-    else if (e.kind === 'commandCenter') ccs++;
-    else if (e.kind === 'supplyDepot') supplyDepots++;
-    else if (e.kind === 'barracks') barracks++;
-    else if (e.kind === 'factory') factories++;
-    else if (e.kind === 'refinery') refineries++;
-  }
-  return `Economy: ${workers} workers, ${ccs} CCs, ${supplyDepots} supply depots, ${barracks} barracks, ${factories} factories, ${refineries} refineries (production agent owns these).`;
-}
-
-function sortById(entities: readonly ViewEntity[]): ViewEntity[] {
-  return [...entities].sort((a, b) => a.id - b.id);
-}
-
-function isBuildingKind(kind: string): boolean {
-  return PRODUCTION_BUILDING_KINDS.has(kind) || kind === 'turret';
-}
-
-function formatEntity(e: ViewEntity, cellPx: number): string {
-  const cellX = e.cellX ?? Math.floor(e.pos.x / cellPx);
-  const cellY = e.cellY ?? Math.floor(e.pos.y / cellPx);
-  const flags: string[] = [];
-  if (e.underConstruction) flags.push('underConstruction');
-  const flagStr = flags.length > 0 ? ` [${flags.join(',')}]` : '';
-  const cmd = e.commandType !== undefined ? ` cmd=${e.commandType}` : '';
-  return `id=${e.id} ${e.kind} at (${cellX},${cellY}) hp=${e.hp}/${e.maxHp}${cmd}${flagStr}`;
-}
-

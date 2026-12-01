@@ -24,6 +24,7 @@ import {
 } from '../placement';
 import { inBounds, type World } from '../world';
 
+import { nearestOwnCCManhattanCells } from './command-applier-range';
 import { jitterTarget } from './command-applier-jitter';
 import { unitIdsContainOwnMilitary } from './command-applier-military';
 import { applySetRally } from './command-applier-rally';
@@ -78,7 +79,7 @@ export function applyAICommand(
     case 'move':
       return applyMove(world, team, cmd.unitIds, cmd.target, false);
     case 'attackMove':
-      return applyMove(world, team, cmd.unitIds, cmd.target, true);
+      return applyMove(world, team, cmd.unitIds, cmd.target, true, cmd.retreat);
     case 'attack':
       return applyAttack(world, team, cmd.unitIds, cmd.targetId);
     case 'gather':
@@ -141,40 +142,13 @@ function inWorldPx(p: Vec2): boolean {
   return inBounds(cellX, cellY);
 }
 
-// Phase 68-D: Manhattan distance in CELLS between `node` and the nearest
-// fully-built, alive own-team commandCenter. Returns null when no CC exists.
-// Both endpoints use top-left cell coords (Entity.cellX/cellY for buildings;
-// fall back to floor(pos.x/CELL) for entities that don't have cellX set).
-// Manhattan = |dx| + |dy| in cell units — matches production.md's "20 cells"
-// rule. Under-construction CCs are excluded so a half-built forward CC can't
-// silently authorize cross-map gather while still being a target for `build`.
-function nearestOwnCCManhattanCells(
-  world: World,
-  team: Team,
-  node: Entity,
-): number | null {
-  const nx = node.cellX ?? Math.floor(node.pos.x / CELL);
-  const ny = node.cellY ?? Math.floor(node.pos.y / CELL);
-  let best: number | null = null;
-  for (const e of world.entities.values()) {
-    if (e.kind !== 'commandCenter') continue;
-    if (e.team !== team) continue;
-    if (e.dead) continue;
-    if (e.underConstruction) continue;
-    const cx = e.cellX ?? Math.floor(e.pos.x / CELL);
-    const cy = e.cellY ?? Math.floor(e.pos.y / CELL);
-    const d = Math.abs(nx - cx) + Math.abs(ny - cy);
-    if (best === null || d < best) best = d;
-  }
-  return best;
-}
-
 function applyMove(
   world: World,
   team: Team,
   unitIds: readonly EntityId[],
   target: Vec2,
   attackMove: boolean,
+  retreat?: { readonly hpPct: number; readonly pos: Vec2 },
 ): ApplyResult {
   if (!inWorldPx(target)) return reject(`move target out of bounds (${target.x},${target.y})`);
   // Phase 68-C: ban bare `move` against military entities. The LLM combat
@@ -211,6 +185,11 @@ function applyMove(
     u.path = null;
     u.attackTargetId = null;
     u.attackEffectMs = 0;
+    if (attackMove) {
+      u.autoRetreatHpPct = retreat?.hpPct;
+      u.retreatPos = retreat ? { x: retreat.pos.x, y: retreat.pos.y } : undefined;
+      u.autoRetreatTriggered = false;
+    }
     any = true;
   }
   if (!any) return reject(`${attackMove ? 'attackMove' : 'move'}: no valid owned units in [${unitIds.join(',')}]`);

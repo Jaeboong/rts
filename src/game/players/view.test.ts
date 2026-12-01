@@ -119,4 +119,35 @@ describe('buildView', () => {
     expect(ve).not.toHaveProperty('attackCooldown');
     expect(ve).not.toHaveProperty('repathTimer');
   });
+
+  it('exposes production queue depth, rally and move destination', () => {
+    const w = createWorld();
+    const rax = spawnBuilding(w, 'barracks', 'player', 20, 20);
+    rax.productionQueue = [
+      { produces: 'marine', totalSeconds: 15, remainingSeconds: 6.5 },
+      { produces: 'medic', totalSeconds: 12, remainingSeconds: 12 },
+    ];
+    rax.rallyPoint = { x: 400, y: 300 };
+    const idleRax = spawnBuilding(w, 'barracks', 'player', 40, 20);
+    const m = spawnUnit(w, 'marine', 'player', cellToPx(5, 5));
+    m.command = { type: 'attackMove', target: { x: 640, y: 480 } };
+    const byId = new Map(buildView(w, 'player').myEntities.map((e) => [e.id, e]));
+    expect(byId.get(rax.id)).toMatchObject({
+      queueLength: 2,
+      producing: 'marine',
+      producingRemainingSec: 6.5,
+      rally: { x: 400, y: 300 },
+    });
+    expect(byId.get(idleRax.id)?.queueLength).toBe(0);
+    expect(byId.get(m.id)?.commandTarget).toEqual({ x: 640, y: 480 });
+  });
+
+  it('isFootprintFree reflects occupancy and map bounds', () => {
+    const w = createWorld();
+    spawnBuilding(w, 'commandCenter', 'player', 30, 30);
+    const view = buildView(w, 'player');
+    expect(view.isFootprintFree?.(32, 32, 5, 5)).toBe(false);
+    expect(view.isFootprintFree?.(60, 60, 5, 5)).toBe(true);
+    expect(view.isFootprintFree?.(GRID_W - 2, 10, 5, 5)).toBe(false);
+  });
 });

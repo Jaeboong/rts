@@ -1,8 +1,9 @@
-import { CombatAgent } from '../game/players/agents/combat';
-import { CommanderAgent } from '../game/players/agents/commander';
-import { ProductionAgent } from '../game/players/agents/production';
 import { attachInspector } from '../game/players/inspector-broadcast';
-import { MultiAgentPlayer } from '../game/players/multi-agent-player';
+import {
+  createMultiAgentPlayer,
+  type MultiAgentRoles,
+} from '../game/players/multi-agent-factory';
+import type { MultiAgentPlayer } from '../game/players/multi-agent-player';
 import { NanoclawPlayer } from '../game/players/nanoclaw-player';
 import { OpenClawPlayer } from '../game/players/openclaw-player';
 import { ScriptedAI } from '../game/players/scripted-ai';
@@ -16,10 +17,27 @@ export function createEnemyPlayer(cfg: MatchConfig, world: World): Player {
     case 'scripted':
       return new ScriptedAI('enemy', world);
     case 'claude':
-      return new NanoclawPlayer('enemy', { intervalMs: cfg.aiIntervalMs, llm: toLlmCallOptions(cfg) });
+      return createClaudePlayer(cfg);
     case 'codex':
       return createCodexPlayer(cfg);
   }
+}
+
+// VITE_CLAUDE_AGENTS='multi' selects the Commander + Production + Combat
+// pipeline over Nanoclaw; each call is a fresh, tool-less request, so context
+// does not accumulate. Otherwise the single conversational NanoclawPlayer.
+function createClaudePlayer(cfg: MatchConfig): Player {
+  if (import.meta.env.VITE_CLAUDE_AGENTS !== 'multi') {
+    return new NanoclawPlayer('enemy', { intervalMs: cfg.aiIntervalMs, llm: toLlmCallOptions(cfg) });
+  }
+  // The lobby has one effort setting; leaving it out keeps each role's own
+  // effort until the lobby offers per-role choices.
+  const { model, fast } = toLlmCallOptions(cfg);
+  const llm = { model, fast };
+  return withInspector(
+    createMultiAgentPlayer('enemy', 'nanoclaw', roles({ llm })),
+    'claude',
+  );
 }
 
 function createCodexPlayer(cfg: MatchConfig): Player {
@@ -29,12 +47,18 @@ function createCodexPlayer(cfg: MatchConfig): Player {
   if (import.meta.env.VITE_OPENCLAW_AGENTS !== 'multi') {
     return new OpenClawPlayer('enemy', { intervalMs: cfg.aiIntervalMs, upstreamModel });
   }
-  console.info('[ai] using multi-agent player (commander+production+combat, chain-fire)');
-  const player = new MultiAgentPlayer('enemy', {
-    commander: new CommanderAgent({ team: 'enemy', upstreamModel }),
-    production: new ProductionAgent({ upstreamModel }),
-    combat: new CombatAgent({ upstreamModel }),
-  });
+  return withInspector(
+    createMultiAgentPlayer('enemy', 'openclaw', roles({ upstreamModel })),
+    'codex',
+  );
+}
+
+function roles(same: NonNullable<MultiAgentRoles['commander']>): MultiAgentRoles {
+  return { commander: same, production: same, combat: same };
+}
+
+function withInspector(player: MultiAgentPlayer, label: string): MultiAgentPlayer {
+  console.info(`[ai] using multi-agent player (${label}: commander + production + combat)`);
   if (import.meta.env.DEV) {
     attachInspector(player);
     console.info('[ai] attached inspector broadcaster (channel: rts2-ai-inspector)');

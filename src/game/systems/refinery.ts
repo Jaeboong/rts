@@ -5,7 +5,7 @@ import type { World } from '../world';
 // refinery covered ~75% of a single factory's appetite, two refineries
 // over-supplied). 4/sec gives a sharper "you need a 2nd refinery to fully
 // run a factory" signal and slows blanket tank decisions.
-const GAS_PER_SECOND = 4;
+export const GAS_PER_SECOND = 4;
 
 // Active refineries accumulate fractional gas; integer overflow is added to
 // the owning team's gas pool each tick. Both teams produce — Phase 43 removed

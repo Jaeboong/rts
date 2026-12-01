@@ -112,6 +112,26 @@ describe('applyAICommand: Phase 68-C military move/attack ban', () => {
     expect(t.command?.type).toBe('attackMove');
   });
 
+  it('attackMove with retreat arms auto-retreat; a plain attackMove disarms it', () => {
+    const w = createWorld();
+    const m = spawnUnit(w, 'marine', 'player', cellToPx(5, 5));
+    applyAICommand(w, 'player', {
+      type: 'attackMove',
+      unitIds: [m.id],
+      target: { x: 200, y: 200 },
+      retreat: { hpPct: 0.4, pos: { x: 80, y: 80 } },
+    });
+    expect(m.autoRetreatHpPct).toBe(0.4);
+    expect(m.retreatPos).toEqual({ x: 80, y: 80 });
+    applyAICommand(w, 'player', {
+      type: 'attackMove',
+      unitIds: [m.id],
+      target: { x: 300, y: 200 },
+    });
+    expect(m.autoRetreatHpPct).toBeUndefined();
+    expect(m.retreatPos).toBeUndefined();
+  });
+
   it('does NOT reject when military ids are stale / dead / wrong-team', () => {
     // Stale id — game.entities lookup misses, no military match → falls
     // through to the existing "no valid owned units" path (still ok=false but

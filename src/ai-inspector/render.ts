@@ -41,7 +41,7 @@ const ROLE_BY_AGENT: Readonly<Record<AgentName, string>> = {
 const EFFORT_BY_AGENT: Readonly<Record<AgentName, 'low' | 'medium' | 'high'>> = {
   commander: 'high',
   production: 'medium',
-  combat: 'medium',
+  combat: 'low',
 };
 
 const TOP_PANEL_LABEL = 'recent exchanges';

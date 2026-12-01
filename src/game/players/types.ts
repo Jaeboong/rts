@@ -27,6 +27,12 @@ export interface ViewEntity {
   // Last attacker entity ID. Surfaced from Entity.lastDamageBy so the
   // event-tracker can attribute deaths between two GameView snapshots.
   readonly lastDamageBy?: EntityId;
+  readonly queueLength?: number;
+  readonly producing?: string;
+  readonly producingRemainingSec?: number;
+  readonly rally?: Vec2;
+  readonly commandTarget?: Vec2;
+  readonly remaining?: number;
 }
 
 export interface GameView {
@@ -43,12 +49,27 @@ export interface GameView {
   // Optional: legacy test fixtures construct GameView directly without an
   // IncomeTracker; consumers treat undefined as zero income.
   readonly income?: { readonly minerals: number; readonly gas: number };
+  // Occupancy probe bound to the live world at buildView time. Prompt builders
+  // call it synchronously to list legal build sites; absent in hand-built fixtures.
+  readonly isFootprintFree?: (
+    cellX: number,
+    cellY: number,
+    w: number,
+    h: number,
+  ) => boolean;
 }
 
 export type AICommand =
   | { type: 'move'; unitIds: readonly EntityId[]; target: Vec2 }
   | { type: 'attack'; unitIds: readonly EntityId[]; targetId: EntityId }
-  | { type: 'attackMove'; unitIds: readonly EntityId[]; target: Vec2 }
+  | {
+      type: 'attackMove';
+      unitIds: readonly EntityId[];
+      target: Vec2;
+      // Harass detachments: units fall back to `pos` once hp/maxHp drops below
+      // `hpPct`. Omitted on normal orders, which also disarms an earlier retreat.
+      retreat?: { readonly hpPct: number; readonly pos: Vec2 };
+    }
   | { type: 'gather'; unitIds: readonly EntityId[]; nodeId: EntityId }
   | {
       type: 'build';

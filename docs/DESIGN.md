@@ -555,3 +555,30 @@ Team A 🟠              Team B 🔴              Observer 👁
 - "수리 우선순위 가중치" UI (HP < 20% 임계 강조) — v0 단순 lowest-ratio
 - Repair-while-moving 정밀 leash (탱크 후퇴 중 follow하며 수리)
 - 다중 worker 동시 수리 rate-stack (현 단일-rate, construction과 동일 정책)
+
+### Phase 69 — 멀티 에이전트 LLM 컨텍스트 정리
+
+**목표**: Commander / Production / Combat 에이전트가 받는 입력과 내는 출력을 줄이고, 모델이 하던 계산(좌표 변환, 거리, 겹침, 포화, 병력비)을 코드로 옮긴다. 배경과 측정값은 2026-12-01 컨텍스트 감사 문서 참고.
+
+**바뀐 것**
+
+- **뷰** (`players/view.ts`, `players/types.ts`): `ViewEntity`에 `queueLength` / `producing` / `producingRemainingSec` / `rally` / `commandTarget` / `remaining` 추가. `GameView.isFootprintFree`로 건설 가능 여부 조회. 건물 idle 판정은 `commandType`이 아니라 `queueLength`.
+- **프롬프트** (`players/prompts/`): 좌표는 전부 셀. 개체 목록 대신 기지(`bases.ts`)·부대(`squads.ts`) 단위 요약. 비용·정제소 지속 가능 수는 `balance.ts`에서 계산(`costs.ts`). 건설 가능 자리·범위 내 노드·확장 후보는 `sites.ts`. 전투 손실은 `loss-window.ts`의 60초 집계 한 줄. 미니맵, 유닛별 목록, 지난 결정 전체 이력은 제거하고 "직전 호출에서 거부된 것"만 되돌려준다.
+- **출력 문법** (`players/agents/*-parser.ts`):
+  - Production: `{"type":"produce","unit":"marine","count":6}`, `{"type":"build","building":"refinery","nodeId":7}`, `{"type":"build","building":"barracks","cell":[x,y]}`, `setRally`(셀), `cancel`. 생산 건물·일꾼은 엔진이 고른다. 건물당 큐 상한 3.
+  - Combat: `{"squad":"A","to":[x,y]}` 또는 `"to":"B"`(합류), 선택 필드 `kind` / `count` / `harass`. 전부 `attackMove`로 변환. `harass:true`면 `autoRetreatHpPct`가 실제로 설정된다(이전에는 설정하는 코드가 없었음).
+  - Commander: `armyTarget.cell`, `buildHub:[x,y]`, `stagingCell`, `harass`. 이전 픽셀 형태도 계속 받는다. 뷰로 대상 id 생존 여부를 검증하고, 정제소 없이 `tank_push`를 고르면 `balanced`로 바꾼다.
+- **호출 간격** (`players/agents/pacing.ts`): 응답 즉시 재호출하던 것을, 상황 지문이 바뀌었을 때(최소 간격 뒤) 또는 하트비트 주기로만 호출. Commander 5s/25s, Production 3s/10s, Combat 2s/10s.
+- **요청** (`players/agents/chat-client.ts`): 세 에이전트의 중복 fetch 코드를 통합, 실제 타임아웃(AbortController) 적용. 역할별 에이전트 id는 `VITE_OPENCLAW_AGENT_COMMANDER` / `_PRODUCTION` / `_COMBAT`, 없으면 `VITE_OPENCLAW_AGENT_ID`.
+- **게이트웨이** (저장소 밖, `~/.openclaw/openclaw.json`): `agents.list`에 `rts-commander`(thinking high) / `rts-production`(medium) / `rts-combat`(low) 추가. 각각 도구 전부 deny, skills 없음, 짧은 `systemPromptOverride`. OpenClaw 채팅 엔드포인트는 요청의 `reasoning_effort`를 읽지 않으므로 추론 강도는 여기서 정한다.
+
+- **Claude 백엔드** (`chat-client.ts`의 `backend: 'nanoclaw'`, `multi-agent-factory.ts`): 같은 세 에이전트를 Nanoclaw로도 돌린다. 호출마다 `{groupFolder: 'rts-<role>', message, systemPrompt, fresh: true, effort, model?, speed?}`를 보내며, Nanoclaw는 세션을 이어 붙이지 않고 도구 없는 1턴으로 답한다. 상태는 매 호출 스냅샷에 다 들어 있고 호출 간 기억(현재 지시, 최근 손실, 거부 사유)은 코드가 들고 있으므로 대화 컨텍스트가 쌓이지 않아 컴팩트가 필요 없다. `VITE_CLAUDE_AGENTS=multi`로 켠다. 역할별 모델·effort는 `createMultiAgentPlayer(team, backend, roles)`의 `roles`로 넘긴다. Nanoclaw 쪽 변경은 `feat/rts-stateless-requests` 브랜치.
+
+**검증 체크리스트**
+
+- [x] `npm test` / `npm run typecheck` / `npm run build` 그린.
+- [x] ScriptedAI 대전 시뮬레이션에서 새 프롬프트 생성, 파서 출력이 `applyAICommand`를 통과.
+- [ ] Codex 재로그인 후 `npm run dev:multi`로 실제 대전: 세 에이전트 응답이 파싱되고 inspector(ai.html)에 표시되는지.
+- [ ] 게이트웨이 세션 로그에서 `rts-*` 에이전트의 시스템 프롬프트 길이, 도구 수 0, thinkLevel 확인.
+- [ ] Nanoclaw `feat/rts-stateless-requests` 배포 후 `VITE_CLAUDE_AGENTS=multi`로 실제 대전: 호출마다 새 세션인지, 입력 토큰이 게임 시간과 무관하게 일정한지.
+- [ ] 생산 큐가 건물당 3을 넘지 않고, 정제소 수가 팩토리 수에 맞게 유지되는지 플레이로 확인.

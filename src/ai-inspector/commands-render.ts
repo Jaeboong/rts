@@ -91,7 +91,31 @@ function buildCommandsNode(
   return wrap;
 }
 
+// Replies are shown as the model wrote them. Agents now reply with intent-level
+// shapes (unit counts, node ids, squad orders) that lack the engine fields the
+// formatter below reads, so anything that is not a full engine command is
+// printed verbatim.
+const ENGINE_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  gather: ['unitIds', 'nodeId'],
+  build: ['workerId', 'cellX', 'cellY'],
+  produce: ['buildingId', 'unit'],
+  setRally: ['buildingId', 'pos'],
+  cancel: ['entityId'],
+  move: ['unitIds', 'target'],
+  attack: ['unitIds', 'targetId'],
+  attackMove: ['unitIds', 'target'],
+};
+
+function isEngineCommand(cmd: unknown): boolean {
+  if (typeof cmd !== 'object' || cmd === null) return false;
+  const type: unknown = Reflect.get(cmd, 'type');
+  if (typeof type !== 'string') return false;
+  const fields = ENGINE_FIELDS[type];
+  return fields !== undefined && fields.every((f) => Reflect.get(cmd, f) !== undefined);
+}
+
 function describeCommand(cmd: AICommand): string {
+  if (!isEngineCommand(cmd)) return JSON.stringify(cmd);
   switch (cmd.type) {
     case 'gather':
       return `gather([${cmd.unitIds.join(',')}] → ${cmd.nodeId})`;

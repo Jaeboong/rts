@@ -1,4 +1,5 @@
 import type { EntityId, Vec2 } from '../../../types';
+import type { LossSummary } from '../prompts/loss-window';
 import type { AICommand, CommandResult, GameView, LLMExchange } from '../types';
 
 export interface ArmyTargetAttack {
@@ -83,6 +84,7 @@ export type AgentEffort = 'low' | 'medium' | 'high';
 export interface AgentRunContext {
   readonly view: GameView;
   readonly directive: Directive;
+  readonly recent?: LossSummary;
 }
 
 export interface Agent {
