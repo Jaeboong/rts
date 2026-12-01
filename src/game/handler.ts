@@ -6,11 +6,7 @@ import {
   type EnemyKind,
   type UIAction,
 } from '../render/ui';
-import {
-  findEnemySelectOverlayHit,
-  isEnemySelectOverlayActive,
-} from '../render/enemy-select-overlay';
-import { DEFAULT_MAP_KEY } from '../render/ui';
+import { isEnemySelectOverlayActive } from '../render/enemy-select-overlay';
 import {
   centerCameraOn,
   findMinimapClickWorldPos,
@@ -121,67 +117,8 @@ export function runFrame(game: Game, _dt: number): void {
   }
 
   for (const click of input.clicks) {
-    // Modal startup overlay swallows all other clicks until user picks an AI.
-    // Backdrop click = silent no-op; button click = swap + continue.
-    if (isEnemySelectOverlayActive(hud)) {
-      // In-flight start blocks further clicks until it resolves.
-      if (hud.backendStartingKind !== undefined) {
-        continue;
-      }
-      const hit = findEnemySelectOverlayHit(
-        click.x,
-        click.y,
-        camera.viewW,
-        camera.viewH,
-        hud,
-      );
-      if (hit === null) {
-        continue;
-      }
-      if (hit.type === 'map') {
-        // Selecting a map only updates state; user still has to click an AI
-        // to actually start the game.
-        hud.selectedMap = hit.name;
-        continue;
-      }
-      const swap = (window as unknown as { __swapEnemy?: (k: EnemyKind) => string })
-        .__swapEnemy;
-      const startCustom = (
-        window as unknown as { __startCustomMap?: (name: string) => Promise<{ ok: boolean; message: string }> }
-      ).__startCustomMap;
-      if (typeof swap !== 'function') {
-        continue;
-      }
-      const overlayKind = hit.kind;
-      const wantedMap = hud.selectedMap ?? DEFAULT_MAP_KEY;
-      // Scripted + default map = no backend, no map fetch → instant dismiss.
-      // Otherwise we need to (a) load custom map if any, then (b) start LLM
-      // backend if any, in that order. The "starting…" overlay state shows
-      // for whichever phase is async.
-      const needsCustomMap = wantedMap !== DEFAULT_MAP_KEY && typeof startCustom === 'function';
-      const needsBackend = overlayKind !== 'scripted';
-
-      if (!needsCustomMap && !needsBackend) {
-        swap(overlayKind);
-        hud.enemyOverlayDismissed = true;
-        continue;
-      }
-
-      hud.backendStartingKind = overlayKind;
-      hud.backendStartError = undefined;
-      void runOverlayStart(needsCustomMap ? wantedMap : null, needsBackend ? overlayKind : null).then(
-        (result) => {
-          hud.backendStartingKind = undefined;
-          if (result.ok) {
-            swap(overlayKind);
-            hud.enemyOverlayDismissed = true;
-          } else {
-            hud.backendStartError = result.message || 'unknown error';
-          }
-        },
-      );
-      continue;
-    }
+    // The DOM lobby sits above the canvas; swallow anything that leaks through.
+    if (isEnemySelectOverlayActive(hud)) continue;
 
     const speed = findSpeedButtonAt(
       click.x,
@@ -328,52 +265,4 @@ export function runFrame(game: Game, _dt: number): void {
 
 function handleUI(game: Game, action: UIAction): void {
   issueUIAction(game, action);
-}
-
-interface StartBackendResult {
-  readonly ok: boolean;
-  readonly message: string;
-}
-
-// POSTs to the vite dev plugin (vite.config.ts: aiBackendStarterPlugin) which
-// spawns tools/start-{kind}.ps1 and blocks until the backend is verified live.
-// Cold start can take ~90s for codex (acpx runtime warmup). Resolves with
-// ok=true when the script exited 0; the caller decides what to do next.
-async function startBackend(kind: 'claude' | 'codex'): Promise<StartBackendResult> {
-  try {
-    const res = await fetch('/api/start-backend', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ kind }),
-    });
-    const data = (await res.json()) as { ok?: boolean; message?: string };
-    return { ok: res.ok && data.ok === true, message: data.message ?? '' };
-  } catch (err) {
-    return { ok: false, message: String(err) };
-  }
-}
-
-// Sequenced startup helper for the overlay: optionally rebuild the world from
-// a saved map JSON (Phase 53), then optionally start the LLM backend. Either
-// step's failure aborts and surfaces the message to the overlay status text.
-async function runOverlayStart(
-  customMapName: string | null,
-  backendKind: 'claude' | 'codex' | null,
-): Promise<StartBackendResult> {
-  if (customMapName !== null) {
-    const startCustom = (
-      window as unknown as {
-        __startCustomMap?: (name: string) => Promise<{ ok: boolean; message: string }>;
-      }
-    ).__startCustomMap;
-    if (typeof startCustom !== 'function') {
-      return { ok: false, message: 'custom map loader unavailable' };
-    }
-    const mapRes = await startCustom(customMapName);
-    if (!mapRes.ok) return mapRes;
-  }
-  if (backendKind !== null) {
-    return startBackend(backendKind);
-  }
-  return { ok: true, message: '' };
 }

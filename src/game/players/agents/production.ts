@@ -13,6 +13,7 @@ import type {
 
 import productionSystemPromptText from './system-prompts/production.md?raw';
 import type { Agent, AgentEffort, AgentRunContext } from './types';
+import { openclawHeaders } from '../llm-options';
 
 export interface ProductionAgentOpts {
   /** Injectable fetch for tests; defaults to globalThis.fetch.bind(globalThis). */
@@ -21,6 +22,8 @@ export interface ProductionAgentOpts {
   readonly nowFn?: () => number;
   /** OpenAI-compatible model id. Default reads VITE_OPENCLAW_AGENT_ID. */
   readonly model?: string;
+  /** Upstream provider model (e.g. openai-codex/gpt-5.4) sent as the gateway override header. */
+  readonly upstreamModel?: string;
   /** Endpoint URL. Default '/api/openclaw'. */
   readonly endpoint?: string;
   /** Decision-history depth. Default 5. */
@@ -65,6 +68,7 @@ export class ProductionAgent implements Agent {
   private readonly fetchFn: typeof fetch;
   private readonly nowFn: () => number;
   private readonly model: string;
+  private readonly upstreamModel: string | undefined;
   private readonly endpoint: string;
   private readonly historyDepth: number;
   private readonly systemPromptText: string;
@@ -82,6 +86,7 @@ export class ProductionAgent implements Agent {
     this.fetchFn = opts.fetchFn ?? defaultFetch();
     this.nowFn = opts.nowFn ?? (() => performance.now());
     this.model = opts.model ?? defaultModel();
+    this.upstreamModel = opts.upstreamModel;
     this.endpoint = opts.endpoint ?? '/api/openclaw';
     this.historyDepth = opts.historyDepth ?? 5;
     this.systemPromptText = opts.systemPromptText ?? productionSystemPromptText;
@@ -187,7 +192,7 @@ export class ProductionAgent implements Agent {
   private async fetchProduction(userPrompt: string): Promise<Response> {
     return this.fetchFn(this.endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: openclawHeaders(this.upstreamModel),
       body: JSON.stringify({
         model: this.model,
         messages: [

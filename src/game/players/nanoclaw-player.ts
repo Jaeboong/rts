@@ -4,6 +4,7 @@ import type { BuildOrderPhase } from './build-order-tracker';
 import { inferBuildOrderPhase } from './build-order-tracker';
 import type { DecisionRecord } from './decision-history';
 import { pushDecision } from './decision-history';
+import { nanoclawBodyFields, type LlmCallOptions } from './llm-options';
 import { EventTracker } from './event-tracker';
 import { parseCommands } from './parser';
 import { buildPrompt, type PromptContext } from './prompt';
@@ -29,6 +30,8 @@ export interface NanoclawPlayerOpts {
   readonly endpoint?: string;
   /** Decision-history depth for prompt context. Default 5. */
   readonly historyDepth?: number;
+  /** Model / effort / fast-mode chosen in the lobby. Empty = host default. */
+  readonly llm?: LlmCallOptions;
 }
 
 interface NanoclawResponse {
@@ -88,6 +91,7 @@ export class NanoclawPlayer implements Player {
   private readonly groupFolder: string;
   private readonly endpoint: string;
   private readonly historyDepth: number;
+  private readonly llmFields: Record<string, string>;
   // Ring buffer of recent exchanges for the in-game inspector panel.
   private exchanges: AIExchange[] = [];
   private readonly historyCap = 10;
@@ -121,6 +125,7 @@ export class NanoclawPlayer implements Player {
     this.groupFolder = opts.groupFolder ?? 'rts-ai';
     this.endpoint = opts.endpoint ?? '/api/nanoclaw';
     this.historyDepth = opts.historyDepth ?? 5;
+    this.llmFields = nanoclawBodyFields(opts.llm ?? {});
     this.eventTracker = new EventTracker(team);
     this.rallyTracker = new RallyTracker(team);
   }
@@ -197,9 +202,10 @@ export class NanoclawPlayer implements Player {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          ...this.llmFields,
           groupFolder: this.groupFolder,
           message: prompt,
-          // Sonnet 4.6 + tool-use mode + grown prompt (decision history /
+          // Tool-use mode + grown prompt (decision history /
           // event tracker) routinely hits 25-50s and occasionally 60s+ when
           // Anthropic API is under load. 120s matches OpenClawPlayer to stop
           // SIGKILL'ing valid responses mid-stream during sustained play.
@@ -305,6 +311,7 @@ export class NanoclawPlayer implements Player {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          ...this.llmFields,
           groupFolder: this.groupFolder,
           message:
             'Warmup ping. The full game manual is in your CLAUDE.md system prompt — confirm you have it loaded by replying with the empty JSON array `[]` ONLY (no fences, no commentary).',

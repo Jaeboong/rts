@@ -5,16 +5,10 @@ import { panBy } from './game/camera';
 import { createGame, startGame, type Game } from './game/loop';
 import { runFrame } from './game/handler';
 import { startCombatTrace } from './game/systems/combat';
-import { CombatAgent } from './game/players/agents/combat';
-import { CommanderAgent } from './game/players/agents/commander';
-import { ProductionAgent } from './game/players/agents/production';
 import { HumanPlayer } from './game/players/human-player';
-import { attachInspector } from './game/players/inspector-broadcast';
-import { MultiAgentPlayer } from './game/players/multi-agent-player';
 import { NanoclawPlayer } from './game/players/nanoclaw-player';
 import { NoOpPlayer } from './game/players/no-op-player';
 import { OpenClawPlayer } from './game/players/openclaw-player';
-import { ScriptedAI } from './game/players/scripted-ai';
 import type { InspectableLLMPlayer, Player } from './game/players/types';
 import { runTick } from './game/simulate';
 import {
@@ -26,8 +20,12 @@ import {
 } from './game/world';
 import { deserializeEditorMap, type EditorMapJson } from './editor/editor-io';
 import type { EditorEntity } from './editor/editor-state';
+import { createEnemyPlayer } from './lobby/enemy-factory';
+import { startBackend } from './lobby/backend';
+import { mountLobby } from './lobby/lobby-controller';
+import { DEFAULT_MATCH_CONFIG, selectProvider, STARTING_RESOURCES, type MatchConfig } from './lobby/match-config';
+import type { Provider } from './lobby/model-catalog';
 import { loadSprites } from './render/sprites';
-import { DEFAULT_MAP_KEY } from './render/ui';
 import { CELL, type Entity } from './types';
 
 // Mutates UNIT_DEFS / BUILDING_DEFS / UNIT_PRODUCTION before any spawn — must run before world build.
@@ -218,39 +216,18 @@ interface EnemyRegistry {
   player: Player | null;
 }
 
-function buildEnemyRegistry(world: World): Record<EnemyKind, EnemyRegistry> {
-  // Phase 64-D: VITE_OPENCLAW_AGENTS='multi' instantiates the full 3-agent
-  // pipeline (Commander + Production + Combat) inside MultiAgentPlayer.
-  // Default ('single' or undefined) keeps the existing single-agent
-  // OpenClawPlayer untouched as the fallback path.
-  const useMulti = import.meta.env.VITE_OPENCLAW_AGENTS === 'multi';
+function buildEnemyRegistry(world: World, currentConfig: () => MatchConfig): Record<EnemyKind, EnemyRegistry> {
+  // Runtime HUD swaps reuse the lobby's last model/effort choices for that
+  // provider when it matches; otherwise the provider's catalog default.
+  const configFor = (provider: Provider): MatchConfig => {
+    const cfg = currentConfig();
+    return cfg.provider === provider ? cfg : selectProvider(cfg, provider);
+  };
   return {
     none: { factory: () => new NoOpPlayer('enemy'), player: null },
-    claude: { factory: () => new NanoclawPlayer('enemy'), player: null },
-    codex: {
-      factory: () => {
-        if (useMulti) {
-          console.info(
-            '[ai] using multi-agent player (commander+production+combat, chain-fire)',
-          );
-          const commander = new CommanderAgent({ team: 'enemy' });
-          const production = new ProductionAgent();
-          const combat = new CombatAgent();
-          const player = new MultiAgentPlayer('enemy', { commander, production, combat });
-          // Phase 64-E: dev-only AI inspector broadcast. Production builds skip
-          // this entirely (zero overhead). Open localhost:5173/ai.html in a
-          // second tab to observe live agent activity.
-          if (import.meta.env.DEV) {
-            attachInspector(player);
-            console.info('[ai] attached inspector broadcaster (channel: rts2-ai-inspector)');
-          }
-          return player;
-        }
-        return new OpenClawPlayer('enemy');
-      },
-      player: null,
-    },
-    scripted: { factory: () => new ScriptedAI('enemy', world), player: null },
+    claude: { factory: () => createEnemyPlayer(configFor('claude'), world), player: null },
+    codex: { factory: () => createEnemyPlayer(configFor('codex'), world), player: null },
+    scripted: { factory: () => createEnemyPlayer(configFor('scripted'), world), player: null },
   };
 }
 
@@ -305,7 +282,8 @@ function describeKind(k: EnemyKind): string {
 // either load fails the catch block aborts (no partial-asset start).
 Promise.all([loadSprites(), loadAutotileSheet()])
   .then(async ([atlas, tileAtlas]) => {
-    const registry = buildEnemyRegistry(world);
+    let matchConfig: MatchConfig = DEFAULT_MATCH_CONFIG;
+    const registry = buildEnemyRegistry(world, () => matchConfig);
     const initialKind = readDefaultEnemyKind();
     const initialPlayer = registry[initialKind].factory();
     registry[initialKind].player = initialPlayer;
@@ -348,29 +326,31 @@ Promise.all([loadSprites(), loadAutotileSheet()])
     // The runtime swap entry point — both the HUD button and devtools call this.
     // Returns a string so devtools shows a useful echo. Never throws on bad
     // input; the HUD button only sends valid kinds anyway.
-    const swap = (kind: EnemyKind): string => {
-      if (kind === activeKind) return `[rts2] already ${kind}`;
-      const slot = registry[kind];
-      if (slot.player === null) slot.player = slot.factory();
-      const next = slot.player;
+    const install = (kind: EnemyKind, next: Player): void => {
+      registry[kind].player = next;
       activeKind = kind;
       game.players[1] = next;
       setAiInspectHook(next);
       console.info(`[rts2] enemy swapped → ${describeKind(kind)}`);
-      // Async warmup for fresh LLM players. We fire-and-forget — the player's
-      // tick loop will just see HTTP-not-ready until the warmup pings the
-      // gateway awake, same as the cold-start path.
+      // Fire-and-forget warmup: the tick loop just sees HTTP-not-ready until
+      // the gateway is awake, same as the cold-start path.
       if (isLLMPlayer(next) && typeof next.warmup === 'function') {
         void next.warmup().then((result) => {
           if (!result.ok) {
             console.warn(`[rts2] swap warmup ${kind} failed`, result);
           } else {
-            console.info(
-              `[rts2] swap warmup ${kind} ok in ${Math.round(result.latencyMs)}ms`,
-            );
+            console.info(`[rts2] swap warmup ${kind} ok in ${Math.round(result.latencyMs)}ms`);
           }
         });
       }
+    };
+
+    // The runtime swap entry point — both the HUD button and devtools call this.
+    // Returns a string so devtools shows a useful echo. Never throws.
+    const swap = (kind: EnemyKind): string => {
+      if (kind === activeKind) return `[rts2] already ${kind}`;
+      const slot = registry[kind];
+      install(kind, slot.player ?? slot.factory());
       return `[rts2] enemy = ${describeKind(kind)}`;
     };
 
@@ -419,22 +399,46 @@ Promise.all([loadSprites(), loadAutotileSheet()])
     };
     (window as unknown as CustomMapApi).__startCustomMap = startCustomMap;
 
-    // Phase 53: populate the map dropdown. Fire-and-forget — if the fetch
-    // fails or the dir is empty, the dropdown still shows the default option.
-    game.hud.selectedMap = DEFAULT_MAP_KEY;
-    void fetch('/api/maps')
-      .then((r) => (r.ok ? r.json() : Promise.resolve({ maps: [] })))
-      .then((data: { maps?: unknown }) => {
-        const list = Array.isArray(data.maps)
-          ? data.maps.filter((x): x is string => typeof x === 'string')
-          : [];
-        game.hud.mapList = list;
-        console.info(`[rts2] map list: [${list.join(', ')}] (${list.length} saved)`);
-      })
-      .catch((err: unknown) => {
-        console.warn('[rts2] /api/maps fetch failed:', err);
-        game.hud.mapList = [];
-      });
+    const fetchMapList = async (): Promise<readonly string[]> => {
+      const r = await fetch('/api/maps');
+      if (!r.ok) return [];
+      const data: unknown = await r.json();
+      const maps = typeof data === 'object' && data !== null && 'maps' in data ? data.maps : [];
+      const list = Array.isArray(maps) ? maps.filter((x): x is string => typeof x === 'string') : [];
+      console.info(`[rts2] map list: [${list.join(', ')}] (${list.length} saved)`);
+      return list;
+    };
+
+    const applyMatch = (cfg: MatchConfig): void => {
+      matchConfig = cfg;
+      const res = STARTING_RESOURCES[cfg.startingResources];
+      for (const team of ['player', 'enemy'] as const) {
+        world.resources[team] = res.minerals;
+        world.gas[team] = res.gas;
+      }
+      game.speedFactor = cfg.gameSpeed;
+      game.hud.playerFaction = cfg.faction;
+      install(cfg.provider, createEnemyPlayer(cfg, world));
+      centerCameraOnPlayerCC(game, canvas);
+    };
+
+    const app = document.getElementById('app');
+    if (app && activeKind === 'none') {
+      mountLobby(
+        app,
+        {
+          fetchMaps: fetchMapList,
+          loadCustomMap: startCustomMap,
+          startBackend,
+          applyMatch,
+        },
+        () => {
+          game.hud.enemyOverlayDismissed = true;
+        },
+      );
+    } else {
+      game.hud.enemyOverlayDismissed = true;
+    }
 
     hideLoading();
     startGame(game);

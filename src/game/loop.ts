@@ -103,8 +103,10 @@ export function startGame(game: Game): void {
 
     setViewport(game.camera, game.canvas.clientWidth, game.canvas.clientHeight);
 
-    panCameraFromKeys(game, dt);
-    panCameraFromMouseEdge(game, dt);
+    if (!isEnemySelectOverlayActive(game.hud)) {
+      panCameraFromKeys(game, dt);
+      panCameraFromMouseEdge(game, dt);
+    }
     if (game.onUpdate) game.onUpdate(game, dt);
     consumeFrame(game.input);
 

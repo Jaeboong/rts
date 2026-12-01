@@ -5,10 +5,7 @@ import type { InspectableLLMPlayer } from '../game/players/types';
 import type { World } from '../game/world';
 import type { BuildingKind, Entity } from '../types';
 import { aiInspectorPanelRect, syncAIInspectorPanel } from './ai-inspector-panel';
-import {
-  drawEnemySelectOverlay,
-  isEnemySelectOverlayActive,
-} from './enemy-select-overlay';
+import { isEnemySelectOverlayActive } from './enemy-select-overlay';
 import { drawMinimap, isPointInMinimap } from './minimap';
 import {
   computeProductionQueuePanel,
@@ -45,26 +42,11 @@ export interface HUDState {
   // button + render the "warming…" badge. Defaults reasonable for tests.
   activeEnemyKind?: EnemyKind;
   enemyWarming?: boolean;
-  // Modal startup AI-picker. Decoupled from activeEnemyKind so the modal can
-  // run a backend-start step before swapping. Set true after a successful pick.
+  // Set once the DOM lobby (src/lobby) deploys a match; the sim stays frozen
+  // and canvas input is swallowed until then.
   enemyOverlayDismissed?: boolean;
-  // While set, the overlay's POST /api/start-backend is in flight; click loop
-  // ignores further button clicks and the overlay shows a "starting" state.
-  backendStartingKind?: EnemyKindButton;
-  // Last failed start attempt — overlay renders this in red below the buttons.
-  // Cleared on next click.
-  backendStartError?: string;
-  // Phase 53 — map dropdown on the AI-selector modal.
-  // mapList: filenames (without .json) from GET /api/maps; empty until fetch
-  //   resolves. Default option is rendered separately with the special name '_default_'.
-  // selectedMap: '_default_' or a value from mapList; what the loader will fetch.
-  mapList?: readonly string[];
-  selectedMap?: string;
+  playerFaction?: 'allies' | 'axis';
 }
-
-// Sentinel for "use the built-in expansion-front preset". '_default_' is illegal
-// per MAP_NAME_RE so it can never collide with a user-saved map name.
-export const DEFAULT_MAP_KEY = '_default_';
 
 export const AI_INSPECT_BTN_W = 36;
 export const AI_INSPECT_BTN_H = 22;
@@ -356,13 +338,6 @@ export function drawHUD(
   if (mouseScreen) {
     const hovered = findButtonAt(hud, mouseScreen.x, mouseScreen.y);
     if (hovered) drawTooltip(ctx, hovered);
-  }
-
-  // Modal overlay LAST so it sits above everything (including the AI inspector
-  // HTML overlay's z-index for canvas-drawn items). Once user picks an AI and
-  // activeEnemyKind flips off 'none', this is a no-op.
-  if (isEnemySelectOverlayActive(hud)) {
-    drawEnemySelectOverlay(ctx, viewW, viewH, hud);
   }
 }
 

@@ -8,6 +8,7 @@ import type { Team } from '../../../types';
 import { parseDirective } from './directive-parser';
 import commanderSystemPromptText from './system-prompts/commander.md?raw';
 import type { Agent, AgentEffort, AgentRunContext, Directive } from './types';
+import { openclawHeaders } from '../llm-options';
 
 export interface CommanderAgentOpts {
   /** Injectable fetch for tests; defaults to globalThis.fetch.bind(globalThis). */
@@ -16,6 +17,8 @@ export interface CommanderAgentOpts {
   readonly nowFn?: () => number;
   /** OpenAI-compatible model id. Default reads VITE_OPENCLAW_AGENT_ID. */
   readonly model?: string;
+  /** Upstream provider model (e.g. openai-codex/gpt-5.4) sent as the gateway override header. */
+  readonly upstreamModel?: string;
   /** Endpoint URL. Default '/api/openclaw'. */
   readonly endpoint?: string;
   /** Directive-history depth. Default 5. */
@@ -59,6 +62,7 @@ export class CommanderAgent implements Agent {
   private readonly fetchFn: typeof fetch;
   private readonly nowFn: () => number;
   private readonly model: string;
+  private readonly upstreamModel: string | undefined;
   private readonly endpoint: string;
   private readonly historyDepth: number;
   private readonly systemPromptText: string;
@@ -75,6 +79,7 @@ export class CommanderAgent implements Agent {
     this.fetchFn = opts.fetchFn ?? defaultFetch();
     this.nowFn = opts.nowFn ?? (() => performance.now());
     this.model = opts.model ?? defaultModel();
+    this.upstreamModel = opts.upstreamModel;
     this.endpoint = opts.endpoint ?? '/api/openclaw';
     this.historyDepth = opts.historyDepth ?? 5;
     this.systemPromptText = opts.systemPromptText ?? commanderSystemPromptText;
@@ -180,7 +185,7 @@ export class CommanderAgent implements Agent {
   private async fetchCommander(userPrompt: string): Promise<Response> {
     return this.fetchFn(this.endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: openclawHeaders(this.upstreamModel),
       body: JSON.stringify({
         model: this.model,
         messages: [

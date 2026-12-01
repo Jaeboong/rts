@@ -12,6 +12,7 @@ import { RallyTracker } from './rally-tracker';
 import type { StateSummary } from './state-summary';
 import { summarizeState } from './state-summary';
 import type { AICommand, CommandResult, GameView, Player } from './types';
+import { openclawHeaders } from './llm-options';
 
 export interface OpenClawPlayerOpts {
   /** Min ms between requests. Default 5000 (matches §4-2 throttle). */
@@ -31,6 +32,8 @@ export interface OpenClawPlayerOpts {
    * AND the underlying provider (openai-codex/gpt-5.5).
    */
   readonly model?: string;
+  /** Upstream provider model (e.g. openai-codex/gpt-5.4) sent as the gateway override header. */
+  readonly upstreamModel?: string;
   /** Endpoint URL. Default '/api/openclaw' (Vite plugin proxies to OpenClaw host). */
   readonly endpoint?: string;
   /** Decision-history depth for prompt context. Default 5. */
@@ -82,6 +85,7 @@ export class OpenClawPlayer implements Player {
   private readonly fetchFn: typeof fetch;
   private readonly nowFn: () => number;
   private readonly model: string;
+  private readonly upstreamModel: string | undefined;
   private readonly endpoint: string;
   private readonly historyDepth: number;
   private exchanges: AIExchange[] = [];
@@ -102,6 +106,7 @@ export class OpenClawPlayer implements Player {
     this.fetchFn = opts.fetchFn ?? defaultFetch();
     this.nowFn = opts.nowFn ?? (() => performance.now());
     this.model = opts.model ?? defaultModel();
+    this.upstreamModel = opts.upstreamModel;
     this.endpoint = opts.endpoint ?? '/api/openclaw';
     this.historyDepth = opts.historyDepth ?? 5;
     this.eventTracker = new EventTracker(team);
@@ -300,7 +305,7 @@ export class OpenClawPlayer implements Player {
   private async fetchOpenClaw(prompt: string, timeoutMs: number): Promise<Response> {
     return this.fetchFn(this.endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: openclawHeaders(this.upstreamModel),
       body: JSON.stringify({
         model: this.model,
         messages: [{ role: 'user', content: prompt }],
