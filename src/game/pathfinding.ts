@@ -82,6 +82,13 @@ function ensureBuffers(total: number): {
  * `ignoreId`: an entity id whose occupancy is treated as walkable (so a unit
  * trying to reach a building that is itself the destination, or assist a
  * construction site, is not blocked by that target).
+ *
+ * `unitRadius` (Phase 61): when > 0, neighbour cells whose precomputed
+ * `world.clearance` value is below this radius are rejected. The start cell is
+ * never checked (a unit may be standing in a sub-clearance cell — e.g. on a
+ * footprint after a build cancel — and must be allowed to step out). The goal
+ * cell IS checked, so a path-into-a-tight-corridor command returns null and
+ * the caller can fall back.
  */
 export function findPath(
   world: World,
@@ -90,6 +97,7 @@ export function findPath(
   toCellX: number,
   toCellY: number,
   ignoreId: number = -1,
+  unitRadius: number = 0,
 ): Vec2[] | null {
   if (!inBounds(toCellX, toCellY)) {
     findPathStats.lastVisited = 0;
@@ -153,6 +161,11 @@ export function findPath(
       // exception. Otherwise units could be commanded into water by clicking
       // there since the goal cell would bypass the block check.
       if (isTileBlocked(world, nx, ny)) continue;
+      // Phase 61: unit-radius clearance check on neighbours (start is naturally
+      // exempt — only neighbours of popped cells are tested, and the start is
+      // pushed without clearance gating). Goal cell is included; the caller
+      // gets null if the goal sits in a sub-clearance cell.
+      if (unitRadius > 0 && world.clearance[nIdx] < unitRadius) continue;
       const occ = world.occupancy[nIdx];
       // Occupancy blockers (buildings, minerals) get the goal/ignore exception
       // so attacks can target a building's cell directly.

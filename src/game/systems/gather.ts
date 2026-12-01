@@ -1,4 +1,4 @@
-import { CELL, type Entity, type EntityId, type Team } from '../../types';
+import { CELL, type Entity, type EntityId, type Team, type Vec2 } from '../../types';
 import {
   DEPOSIT_SECONDS,
   MINING_SECONDS,
@@ -68,7 +68,15 @@ export function gatherSystem(world: World, dt: number): void {
         }
       }
       if (pendingDepotId !== null) {
-        e.gatherHomeId = findNearestCC(world, e);
+        // Pre-mining placeholder: use the depot's mineralNodeId if linked,
+        // otherwise the depot's own position (co-located with the node).
+        // Will be re-evaluated unconditionally at the first walkToHome.
+        const depotEnt = world.entities.get(pendingDepotId);
+        const refNodeId =
+          depotEnt && depotEnt.mineralNodeId !== null && depotEnt.mineralNodeId !== undefined
+            ? depotEnt.mineralNodeId
+            : pendingDepotId;
+        e.gatherHomeId = findNearestCCToNode(world, refNodeId, e.team);
         walkToDepotInProgress(world, e, pendingDepotId);
         continue;
       }
@@ -85,7 +93,7 @@ export function gatherSystem(world: World, dt: number): void {
         resolvedNodeId = newNode.id;
       }
       e.gatherNodeId = resolvedNodeId;
-      e.gatherHomeId = findNearestCC(world, e);
+      e.gatherHomeId = findNearestCCToNode(world, resolvedNodeId, e.team);
       const node = world.entities.get(resolvedNodeId);
       if (!node || (node.remaining ?? 0) <= 0) {
         const newNode = findNearestMineralInRadius(world, e);
@@ -122,6 +130,7 @@ export function gatherSystem(world: World, dt: number): void {
       } else {
         if (alt) {
           e.gatherNodeId = alt.id;
+          e.gatherHomeId = findNearestCCToNode(world, alt.id, e.team);
           walkToNode(world, e);
         } else {
           e.command = null;
@@ -205,14 +214,33 @@ export function gatherSystem(world: World, dt: number): void {
             ? world.entities.get(e.gatherHomeId)
             : null;
           if (!home || home.dead || home.underConstruction) {
-            const cc = findNearestCC(world, e);
+            // Prefer node-relative pick; if the mid-cycle guard already
+            // nullified gatherNodeId (cargo-in-flight, no alt), fall back to
+            // the worker's position so the cargo still has a delivery target.
+            const cc =
+              findNearestCCToNode(world, e.gatherNodeId, e.team) ??
+              findNearestCCToWorker(world, e);
             if (!cc) {
               e.command = null;
               e.gatherSubState = undefined;
               break;
             }
             e.gatherHomeId = cc;
-            walkToHome(world, e);
+            // Don't call walkToHome here: it recomputes from gatherNodeId and
+            // would null out cargo-in-flight when the node is gone. Path the
+            // worker to the chosen CC directly.
+            const target = world.entities.get(cc);
+            if (target) {
+              e.gatherSubState = 'toDepot';
+              e.gatherTimer = 0;
+              if (!requestPathAdjacent(world, e, target)) {
+                e.command = null;
+                e.gatherSubState = undefined;
+              }
+            } else {
+              e.command = null;
+              e.gatherSubState = undefined;
+            }
             break;
           }
           e.gatherSubState = 'depositing';
@@ -271,13 +299,26 @@ function walkToDepotInProgress(world: World, w: Entity, depotId: number): void {
 }
 
 function walkToHome(world: World, w: Entity): void {
-  if (!w.gatherHomeId) {
-    const cc = findNearestCC(world, w);
-    if (cc) w.gatherHomeId = cc;
-    else return;
+  // Always recompute relative to the resource node, so a newly-built closer CC
+  // automatically takes effect on the next deposit run (and a stale homeId
+  // pointing at a dead/far CC gets replaced).
+  const cc = findNearestCCToNode(world, w.gatherNodeId, w.team);
+  if (!cc) {
+    w.command = null;
+    w.gatherSubState = undefined;
+    w.gatherNodeId = null;
+    w.gatherHomeId = null;
+    w.gatherTimer = 0;
+    w.path = null;
+    return;
   }
-  const target = w.gatherHomeId ? world.entities.get(w.gatherHomeId) : null;
-  if (!target) return;
+  w.gatherHomeId = cc;
+  const target = world.entities.get(cc);
+  if (!target) {
+    w.command = null;
+    w.gatherSubState = undefined;
+    return;
+  }
   w.gatherSubState = 'toDepot';
   w.gatherTimer = 0;
   if (!requestPathAdjacent(world, w, target)) {
@@ -286,13 +327,50 @@ function walkToHome(world: World, w: Entity): void {
   }
 }
 
-function findNearestCC(world: World, w: Entity): EntityId | null {
+// Returns the nearest fully-built, alive own-team CC measured from the gather
+// resource node's position (NOT the worker's position). The node-relative
+// basis means a new closer CC built mid-haul is automatically picked up at
+// the next walkToHome recompute, and idle-pull workers from a far CC don't
+// haul minerals back to the wrong CC.
+function findNearestCCToNode(
+  world: World,
+  nodeId: EntityId | null | undefined,
+  team: Team,
+): EntityId | null {
+  if (nodeId === null || nodeId === undefined) return null;
+  const node = world.entities.get(nodeId);
+  if (!node) return null;
+  const ref: Vec2 = node.pos;
+  let bestId: EntityId | null = null;
+  let bestD2 = Infinity;
+  for (const e of world.entities.values()) {
+    if (e.kind !== 'commandCenter') continue;
+    if (e.team !== team) continue;
+    if (e.underConstruction) continue;
+    if (e.dead) continue;
+    const dx = e.pos.x - ref.x;
+    const dy = e.pos.y - ref.y;
+    const d2 = dx * dx + dy * dy;
+    if (d2 < bestD2) {
+      bestId = e.id;
+      bestD2 = d2;
+    }
+  }
+  return bestId;
+}
+
+// Worker-position fallback for the narrow case where the mid-cycle guard
+// already nullified gatherNodeId (cargo-in-flight, no alt) and the toDepot
+// home-died fallback can no longer use the node as a reference. Used only
+// after findNearestCCToNode has returned null.
+function findNearestCCToWorker(world: World, w: Entity): EntityId | null {
   let bestId: EntityId | null = null;
   let bestD2 = Infinity;
   for (const e of world.entities.values()) {
     if (e.kind !== 'commandCenter') continue;
     if (e.team !== w.team) continue;
     if (e.underConstruction) continue;
+    if (e.dead) continue;
     const dx = e.pos.x - w.pos.x;
     const dy = e.pos.y - w.pos.y;
     const d2 = dx * dx + dy * dy;

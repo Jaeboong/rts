@@ -28,7 +28,7 @@ function makeCamera(): Camera {
 }
 
 function makeHud(): HUDState {
-  return { fps: 0, tickCount: 0, buttons: [] };
+  return { fps: 0, tickCount: 0, buttons: [], enemyOverlayDismissed: true };
 }
 
 // runFrame doesn't read ctx/canvas; provide a stub Game keeping only the fields

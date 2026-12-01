@@ -83,12 +83,17 @@ describe('collision system — separation push', () => {
     expect(b.pos).toEqual(beforeB);
   });
 
-  it('both active-gather workers overlapping do not separate (both exempt)', () => {
+  // Phase 68-B: workers are excluded from unit-vs-unit collision entirely.
+  // They pass through other workers AND through military freely. The
+  // following three tests pin that contract — workers don't move, and their
+  // non-worker neighbour also doesn't move because no pair forms (worker is
+  // not an `isCollisionParticipant`). Building/grid occupancy still blocks
+  // workers from walking THROUGH a building; that's a pathfinding concern,
+  // not collision.
+  it('two workers overlapping → neither moves (workers excluded from collision)', () => {
     const w = createWorld();
     const a = spawnUnit(w, 'worker', 'player', { x: 100, y: 100 });
     const b = spawnUnit(w, 'worker', 'player', { x: 105, y: 100 });
-    a.gatherSubState = 'mining';
-    b.gatherSubState = 'mining';
     const beforeA = { ...a.pos };
     const beforeB = { ...b.pos };
 
@@ -98,7 +103,7 @@ describe('collision system — separation push', () => {
     expect(b.pos).toEqual(beforeB);
   });
 
-  it('idle worker + marine overlapping → symmetric separation (each moves overlap/2)', () => {
+  it('worker + marine overlapping → no displacement on either (worker not a participant)', () => {
     const w = createWorld();
     const rW = UNIT_DEFS.worker.radius;
     const rM = UNIT_DEFS.marine.radius;
@@ -108,29 +113,6 @@ describe('collision system — separation push', () => {
       x: 100 + rW + rM - overlap,
       y: 100,
     });
-    expect(worker.gatherSubState).toBeUndefined();
-    const beforeW = { ...worker.pos };
-    const beforeM = { ...marine.pos };
-
-    runCollisionSystem(w);
-
-    expect(worker.pos.x).toBeCloseTo(beforeW.x - overlap / 2, 5);
-    expect(worker.pos.y).toBeCloseTo(beforeW.y, 5);
-    expect(marine.pos.x).toBeCloseTo(beforeM.x + overlap / 2, 5);
-    expect(marine.pos.y).toBeCloseTo(beforeM.y, 5);
-  });
-
-  it('active-gather worker + marine overlapping → worker stays, marine moves full overlap', () => {
-    const w = createWorld();
-    const rW = UNIT_DEFS.worker.radius;
-    const rM = UNIT_DEFS.marine.radius;
-    const overlap = 4;
-    const worker = spawnUnit(w, 'worker', 'player', { x: 100, y: 100 });
-    const marine = spawnUnit(w, 'marine', 'player', {
-      x: 100 + rW + rM - overlap,
-      y: 100,
-    });
-    worker.gatherSubState = 'toNode';
     const beforeW = { ...worker.pos };
     const beforeM = { ...marine.pos };
 
@@ -138,32 +120,22 @@ describe('collision system — separation push', () => {
 
     expect(worker.pos.x).toBeCloseTo(beforeW.x, 9);
     expect(worker.pos.y).toBeCloseTo(beforeW.y, 9);
-    expect(marine.pos.x).toBeCloseTo(beforeM.x + overlap, 5);
-    expect(marine.pos.y).toBeCloseTo(beforeM.y, 5);
-    const d = distance(worker.pos.x, worker.pos.y, marine.pos.x, marine.pos.y);
-    expect(d).toBeCloseTo(rW + rM, 5);
+    expect(marine.pos.x).toBeCloseTo(beforeM.x, 9);
+    expect(marine.pos.y).toBeCloseTo(beforeM.y, 9);
   });
 
-  it('active-gather worker + idle worker overlapping → active stays, idle moves full', () => {
+  it('worker + active-gather worker overlapping → no displacement (workers excluded)', () => {
     const w = createWorld();
-    const r = UNIT_DEFS.worker.radius;
-    const overlap = 4;
-    const active = spawnUnit(w, 'worker', 'player', { x: 200, y: 200 });
-    const idle = spawnUnit(w, 'worker', 'player', {
-      x: 200 + 2 * r - overlap,
-      y: 200,
-    });
-    active.gatherSubState = 'depositing';
-    expect(idle.gatherSubState).toBeUndefined();
-    const beforeActive = { ...active.pos };
-    const beforeIdle = { ...idle.pos };
+    const a = spawnUnit(w, 'worker', 'player', { x: 200, y: 200 });
+    const b = spawnUnit(w, 'worker', 'player', { x: 205, y: 200 });
+    a.gatherSubState = 'depositing';
+    const beforeA = { ...a.pos };
+    const beforeB = { ...b.pos };
 
     runCollisionSystem(w);
 
-    expect(active.pos.x).toBeCloseTo(beforeActive.x, 9);
-    expect(active.pos.y).toBeCloseTo(beforeActive.y, 9);
-    expect(idle.pos.x).toBeCloseTo(beforeIdle.x + overlap, 5);
-    expect(idle.pos.y).toBeCloseTo(beforeIdle.y, 5);
+    expect(a.pos).toEqual(beforeA);
+    expect(b.pos).toEqual(beforeB);
   });
 
   it('buildings do not participate in collision', () => {
@@ -283,7 +255,11 @@ describe('Phase 59 isExempt: moving rigid + medic always kickable', () => {
     expect(medic.pos.y).toBeCloseTo(beforeMedic.y, 5);
   });
 
-  it('gather-worker + static marine → marine full-pushed (regression)', () => {
+  // Phase 68-B: worker-vs-marine pairs (formerly two scenarios under Phase
+  // 59's exempt rule) collapse into one: workers don't participate in
+  // collision regardless of gather state or marine motion. Pinned for both
+  // motion configurations of the marine.
+  it('worker + static marine → no displacement (worker excluded, no pair forms)', () => {
     const w = createWorld();
     const rW = UNIT_DEFS.worker.radius;
     const rM = UNIT_DEFS.marine.radius;
@@ -293,7 +269,6 @@ describe('Phase 59 isExempt: moving rigid + medic always kickable', () => {
       x: 100 + rW + rM - overlap,
       y: 100,
     });
-    worker.gatherSubState = 'mining';
     expect(marine.path).toBeNull();
     const beforeWorker = { ...worker.pos };
     const beforeMarine = { ...marine.pos };
@@ -302,16 +277,11 @@ describe('Phase 59 isExempt: moving rigid + medic always kickable', () => {
 
     expect(worker.pos.x).toBeCloseTo(beforeWorker.x, 9);
     expect(worker.pos.y).toBeCloseTo(beforeWorker.y, 9);
-    expect(marine.pos.x).toBeCloseTo(beforeMarine.x + overlap, 5);
-    expect(marine.pos.y).toBeCloseTo(beforeMarine.y, 5);
+    expect(marine.pos.x).toBeCloseTo(beforeMarine.x, 9);
+    expect(marine.pos.y).toBeCloseTo(beforeMarine.y, 9);
   });
 
-  it('gather-worker + moving marine → both exempt, no displacement (documented Phase 59 trade-off)', () => {
-    // Both are exempt under Phase 59 (worker via gather, marine via path).
-    // The downstream `if (aExempt && bExempt) continue` skips the pair, so
-    // a moving marine that bumps a stationary mining worker won't shove it.
-    // This is a known limitation of the symmetric "rigid" rule — head-agent
-    // can revisit if it produces visible jams in playtests.
+  it('worker + moving marine → no displacement (worker excluded)', () => {
     const w = createWorld();
     const rW = UNIT_DEFS.worker.radius;
     const rM = UNIT_DEFS.marine.radius;
@@ -321,7 +291,6 @@ describe('Phase 59 isExempt: moving rigid + medic always kickable', () => {
       x: 100 + rW + rM - overlap,
       y: 100,
     });
-    worker.gatherSubState = 'mining';
     marine.path = [{ x: 500, y: 500 }];
     const beforeWorker = { ...worker.pos };
     const beforeMarine = { ...marine.pos };

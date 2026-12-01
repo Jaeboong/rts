@@ -256,6 +256,23 @@ describe('idleAutoGatherSystem — determinism', () => {
     expect(worker.command).toEqual({ type: 'gather', nodeId: first.id });
   });
 
+  it('Phase 68-F: ignores depot-claimed nodes farther than 30 cells from worker (no cross-map gather)', () => {
+    const w = createWorld();
+    // Node at (80, 12) is 46 cells east of worker at (34, 12) — beyond the
+    // 30-cell economic radius. With no closer valid target, worker must
+    // stay idle rather than walk cross-map.
+    spawnNodeWithDepot(w, 80, 12, 1500);
+    const worker = spawnUnit(w, 'worker', 'player', cellToPx(34, 12));
+    worker.command = null;
+    worker.path = null;
+
+    runForElapsedIdle(w, 300);
+
+    expect(worker.command).toBeNull();
+    // idleSinceTick stays set so a closer node appearing later can still trigger.
+    expect(worker.idleSinceTick).toBe(0);
+  });
+
   it('only worker kind is considered (marines/tanks ignored)', () => {
     const w = createWorld();
     spawnNodeWithDepot(w, 36, 12, 1500);

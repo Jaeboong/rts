@@ -9,7 +9,7 @@ import {
   spawnMineralNode,
   spawnUnit,
 } from '../entities';
-import type { World } from '../world';
+import { rebuildClearance, type World } from '../world';
 import type { SpawnSpec, TileKind } from './types';
 
 export { TILE_DEFS, ALL_TILE_KINDS, loadTileSprites, loadAutotileSheet } from './tiles';
@@ -43,6 +43,9 @@ export function applyMap(
   spawns: readonly SpawnSpec[],
 ): void {
   for (let i = 0; i < tiles.length; i++) world.tiles[i] = tiles[i];
+  // Phase 61: terrain just changed — rebuild before any spawn (so spawns
+  // pathing through this map see correct unit-radius gating from tick 0).
+  rebuildClearance(world);
   for (const s of spawns) {
     const team = s.team ?? 'neutral';
     switch (s.kind) {

@@ -1,4 +1,5 @@
 import { CELL, GRID_H, GRID_W, type Entity, type Team } from '../../types';
+import { incomePerMin } from '../income-tracker';
 import type { World } from '../world';
 
 import type { BuildViewOpts, GameView, ViewEntity } from './types';
@@ -45,6 +46,10 @@ export function buildView(
     visibleEnemies,
     visibleResources,
     mapInfo: { w: GRID_W, h: GRID_H, cellPx: CELL },
+    income: {
+      minerals: incomePerMin(world.incomeTracker, team, 'minerals'),
+      gas: incomePerMin(world.incomeTracker, team, 'gas'),
+    },
   };
 }
 

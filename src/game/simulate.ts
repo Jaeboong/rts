@@ -1,6 +1,9 @@
 import type { Entity } from '../types';
+import { recordSnapshot as recordIncomeSnapshot } from './income-tracker';
 import { TICK_DT, type Game } from './loop';
 import { findPathStats } from './pathfinding';
+import { alertResponseSystem } from './systems/alert-response';
+import { autoRetreatSystem } from './systems/auto-retreat';
 import { runCollisionSystem } from './systems/collision';
 import { combatSystem, hasHostileInAttackRange } from './systems/combat';
 import { constructionSystem } from './systems/construction';
@@ -8,6 +11,7 @@ import { gatherSystem } from './systems/gather';
 import { runHealingSystem } from './systems/healing';
 import { idleAutoGatherSystem } from './systems/idle-auto-gather';
 import { movementSystem, requestPath, shouldRepath } from './systems/movement';
+import { passiveIncomeSystem } from './systems/passive-income';
 import { productionSystem } from './systems/production';
 import { runRefinerySystem } from './systems/refinery';
 import { tacticalSystem } from './systems/tactical';
@@ -15,6 +19,7 @@ import { removeEntity, setOccupancy, type World } from './world';
 
 const SYSTEM_NAMES = [
   'tactical',
+  'autoRetreat',
   'driveCommands',
   'movement',
   'idleAutoGather',
@@ -22,8 +27,10 @@ const SYSTEM_NAMES = [
   'collision',
   'construction',
   'refinery',
+  'passiveIncome',
   'production',
   'combat',
+  'alertResponse',
   'healing',
   'cleanupDead',
 ] as const;
@@ -176,6 +183,10 @@ export function runTick(game: Game): void {
   //   movementSystem  → walks the path
   //   combatSystem    → fires (auto-acquire respects new attackTargetId rules)
   timed('tactical', () => tacticalSystem(game.world));
+  // Phase 68-B: auto-retreat runs RIGHT AFTER tactical so a low-HP harasser
+  // gets its retreat command set before driveCommands requests this tick's
+  // A*. Same set-then-walk pattern as tactical → driveCommands.
+  timed('autoRetreat', () => autoRetreatSystem(game.world));
   timed('driveCommands', () => driveCommands(game.world));
   timed('movement', () => movementSystem(game.world, dt));
   // Auto-issues a gather command to long-idle workers BEFORE gatherSystem so
@@ -187,11 +198,25 @@ export function runTick(game: Game): void {
   timed('construction', () => constructionSystem(game.world, dt));
   // Refinery runs after construction so a just-completed refinery starts producing the same tick.
   timed('refinery', () => runRefinerySystem(game.world, dt));
+  // Computer-player stipend: enemy team gets a small passive income each tick.
+  // See passive-income.ts for rationale (deadlock recovery + AI economy aid).
+  timed('passiveIncome', () => passiveIncomeSystem(game.world));
   timed('production', () => productionSystem(game.world, dt));
   timed('combat', () => combatSystem(game.world, dt));
-  // Heal AFTER combat so a marine that took damage this tick still gets a same-tick "second wind".
+  // Phase 65: code-level reactive defense. Runs AFTER combat (so this tick's
+  // hp deltas are visible) and BEFORE healing (so healing-recovered units
+  // don't trigger a false alarm via prior-tick stale snapshots). Sets
+  // attackMove commands on idle responders; driveCommands on the next tick
+  // requests A* and movement walks the path normally.
+  timed('alertResponse', () => alertResponseSystem(game.world, dt));
+  // Heal AFTER alert-response so a marine that took damage this tick still gets a same-tick "second wind".
   timed('healing', () => runHealingSystem(game.world, dt));
   timed('cleanupDead', () => cleanupDead(game.world));
+  // Phase 68-C: sample resource totals AFTER all systems have run for this
+  // tick — gather/refinery deposits, production spend, passive stipend, dead
+  // entity refunds are all already settled. Cheap O(team count × resource
+  // count) writes; not worth a 'timed' bucket of its own.
+  recordIncomeSnapshot(game.world, game.world.incomeTracker);
   const totalMs = performance.now() - tickStart;
   perf.lastTotalMs = totalMs;
   perf.windowTotalMs += totalMs;

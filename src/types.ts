@@ -84,6 +84,12 @@ export interface Entity {
   // of waiting on shouldRepath (0.5s) to rebuild a path.
   combatHold?: boolean;
 
+  // Phase 60-A: velocity selected by the ORCA solver in PASS B of
+  // movementSystem; written in PASS C and read by neighbours next tick as
+  // their `other.vel` input. Undefined on freshly spawned units (treated
+  // as zero) and on entities that don't move (buildings, resources).
+  vel?: Vec2;
+
   // Facing angle in radians, atan2(dy, dx) convention (east=0, south=+π/2, north=−π/2).
   // Set on units that visually rotate (worker, marine, tank). Buildings, enemyDummy, resources omit.
   facing?: number;
@@ -121,6 +127,25 @@ export interface Entity {
   // hp deduction so a kill-shot also records the attacker. Never cleared — it's
   // only read on death for event-tracker attribution, so staleness is harmless.
   lastDamageBy?: EntityId;
+
+  // Phase 65 — worker auto-flee state. Set by alertResponseSystem on worker
+  // damage; cleared on path arrival (see movement.ts PASS C).
+  flee?: boolean;
+
+  // Phase 68-B — auto-retreat threshold for harass/skirmish detachments. When
+  // hp/hpMax drops below this fraction the auto-retreat system issues a move
+  // command toward `retreatPos`. Both fields are set together at dispatch
+  // time (combat agent / scripted harass paths); auto-retreat is a no-op when
+  // either is missing. Range 0..1; 0 disables (never retreat — equivalent to
+  // omitting), 1 means "retreat at any HP".
+  autoRetreatHpPct?: number;
+  // PIXEL coords for the retreat destination. Typically a friendly CC center
+  // or a safe staging cell.
+  retreatPos?: Vec2;
+  // Internal tag set by auto-retreat system once it has issued the retreat
+  // move; prevents re-issuing the same path every tick. Cleared if hp
+  // recovers above threshold so the unit can be re-detached later.
+  autoRetreatTriggered?: boolean;
 
   // Phase 49 scripted tactical/micro state (engine-level, not LLM). Single optional
   // struct so the Entity diff stays minimal:

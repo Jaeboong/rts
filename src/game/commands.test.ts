@@ -465,12 +465,12 @@ describe('displaceUnitsFromFootprint', () => {
 
   it('confirmPlacement: worker inside building footprint is displaced before build command', () => {
     const w = createWorld();
-    // Worker stands on a cell that will be inside the barracks footprint (15×15 starting at cell 10).
-    const worker = spawnUnit(w, 'worker', 'player', cellToPx(12, 12));
+    // Worker stands on a cell inside the barracks footprint (7×14, TL (14,10) → cells x 14..20, y 10..23).
+    const worker = spawnUnit(w, 'worker', 'player', cellToPx(16, 12));
     w.selection.add(worker.id);
     w.placement = { team: 'player', buildingKind: 'barracks' };
     w.resources.player = 500;
-    // Click center of cell 17, 17 → barracks TL = (17 - floor(15/2), 17 - 7) = (10, 10).
+    // Click center of cell 17, 17 → barracks TL = (17 - floor(7/2), 17 - floor(14/2)) = (14, 10).
     issueUIAction(makeGame(w), {
       type: 'confirmPlacement',
       x: 17 * CELL + 4,
@@ -478,8 +478,8 @@ describe('displaceUnitsFromFootprint', () => {
     });
     expect(w.placement).toBeNull();
     const cell = pxToCell(worker.pos);
-    const insideX = cell.x >= 10 && cell.x < 25;
-    const insideY = cell.y >= 10 && cell.y < 25;
+    const insideX = cell.x >= 14 && cell.x < 21;
+    const insideY = cell.y >= 10 && cell.y < 24;
     expect(insideX && insideY).toBe(false);
     // Worker still got the build command.
     expect(worker.command?.type).toBe('build');

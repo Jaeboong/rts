@@ -101,7 +101,7 @@ describe('applyAICommand: per-team gas (Phase 43)', () => {
   it('enemy worker tries to build factory with no gas → rejected with insufficient-gas reason', () => {
     const w = createWorld();
     w.resources.enemy = 1000;
-    expect(w.gas.enemy).toBe(0);
+    w.gas.enemy = 0;
     const worker = spawnUnit(w, 'worker', 'enemy', cellToPx(5, 5));
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const ok = applyAICommand(w, 'enemy', {
@@ -125,9 +125,9 @@ describe('applyAICommand: per-team gas (Phase 43)', () => {
     spawnBuilding(w, 'refinery', 'enemy', 30, 30); // built (not underConstruction)
     const beforeEnemy = w.gas.enemy;
     const beforePlayer = w.gas.player;
-    // 2s @ 5/sec → +10 enemy gas.
+    // Phase 68-C: refinery rate tuned 5→4/sec. 2s @ 4/sec → +8 enemy gas.
     for (let i = 0; i < 40; i++) runRefinerySystem(w, 1 / 20);
-    expect(w.gas.enemy).toBe(beforeEnemy + 10);
+    expect(w.gas.enemy).toBe(beforeEnemy + 8);
     expect(w.gas.player).toBe(beforePlayer);
   });
 

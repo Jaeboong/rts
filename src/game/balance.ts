@@ -108,7 +108,7 @@ export const UNIT_PRODUCTION: Partial<Record<UnitKind, ProductionDef>> = {
   marine: { cost: 50, seconds: 15, producer: 'barracks' },
   medic: { cost: 50, gasCost: 25, seconds: 12, producer: 'barracks' },
   tank: { cost: 250, gasCost: 100, seconds: 30, producer: 'factory' },
-  'tank-light': { cost: 120, gasCost: 30, seconds: 18, producer: 'factory' },
+  'tank-light': { cost: 120, gasCost: 70, seconds: 18, producer: 'factory' },
 };
 
 // Derived from UNIT_PRODUCTION so non-production buildings (refinery, turret) stay false

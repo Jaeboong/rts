@@ -7,7 +7,7 @@ import {
   WORKER_CARRY_CAP,
 } from '../balance';
 import { spawnBuilding, spawnMineralNode, spawnUnit } from '../entities';
-import { cellToPx, createWorld, removeEntity, type World } from '../world';
+import { cellToPx, createWorld, markDead, removeEntity, type World } from '../world';
 import { gatherSystem } from './gather';
 import { movementSystem } from './movement';
 
@@ -555,5 +555,131 @@ describe('mineral auto-repath on depletion', () => {
 
     expect(worker.gatherNodeId).toBe(boundaryAlt.id);
     expect(worker.gatherSubState).toBe('toNode');
+  });
+});
+
+// Type-narrowing escape hatch: pre-arming `worker.gatherSubState = 'mining'`
+// would otherwise lock the literal type and reject later equality checks
+// against other GatherSubState members.
+function readSubState(w: Entity): string | undefined {
+  return w.gatherSubState;
+}
+
+function primeMining(w: Entity, nodeId: number, homeId: number): void {
+  w.gatherSubState = 'mining';
+  w.gatherTimer = 0.01;
+  w.gatherNodeId = nodeId;
+  w.gatherHomeId = homeId;
+  w.carrying = 0;
+}
+
+describe('gatherHomeId picks CC nearest to the resource node', () => {
+  // Phase 62 fix: deposit destination must be the CC nearest to the gather
+  // node (NOT to the worker's pos at command time). Idle-pull workers from a
+  // far CC used to haul minerals back to the wrong CC; a newly-built closer
+  // CC must auto-take-effect on the next deposit cycle.
+
+  it('worker far from node delivers to CC nearest the node, not the worker', () => {
+    const w = createWorld();
+    // CC#1 at (10,10), CC#2 at (45,45) — both well clear of mineral footprint.
+    // Mineral+depot placed near CC#2; worker spawned next to CC#1. Under the
+    // old buggy findNearestCC(world, worker), gatherHomeId would have been
+    // CC#1 (worker-pos-relative). The fix uses node pos so CC#2 wins.
+    const cc1 = spawnBuilding(w, 'commandCenter', 'player', 10, 10);
+    const cc2 = spawnBuilding(w, 'commandCenter', 'player', 45, 45);
+    const { node } = spawnNodeWithDepot(w, 67, 55, 1500);
+    // Worker placed adjacent to the mineral so the carry-through path is short.
+    const worker = spawnUnit(w, 'worker', 'player', cellToPx(66, 55));
+    worker.command = { type: 'gather', nodeId: node.id };
+
+    // Init tick — gatherHomeId is computed relative to the node, so CC#2 wins.
+    gatherSystem(w, DT);
+    expect(worker.gatherHomeId).toBe(cc2.id);
+    expect(worker.gatherHomeId).not.toBe(cc1.id);
+
+    // Carry-through: pre-arm into mining and tick once to trigger walkToHome.
+    // The unconditional recompute must keep the home as CC#2 (node-nearest).
+    primeMining(worker, node.id, cc2.id);
+    gatherSystem(w, DT);
+    expect(readSubState(worker)).toBe('toDepot');
+    expect(worker.gatherHomeId).toBe(cc2.id);
+  });
+
+  it('newly-built closer CC mid-cycle is picked up at the next deposit run', () => {
+    const w = createWorld();
+    // CC#1 and the (later) CC#2 placed so neither overlaps the 5×5 mineral
+    // footprint at (40,40). CC#1 is east; CC#2 will spawn west, closer to the
+    // node, mid-haul.
+    const cc1 = spawnBuilding(w, 'commandCenter', 'player', 60, 35);
+    const { node } = spawnNodeWithDepot(w, 40, 40, 1500);
+    // Worker east of the mineral footprint; near enough that A* path to CC#1
+    // and back stays short (each leg ~10–15s).
+    const worker = spawnUnit(w, 'worker', 'player', cellToPx(46, 42));
+    worker.command = { type: 'gather', nodeId: node.id };
+    // Pre-arm into mining so we can deterministically observe one toDepot
+    // transition before/after the new CC spawn.
+    primeMining(worker, node.id, cc1.id);
+
+    // Tick: mining → walkToHome (recomputes home) → toDepot. Only CC#1 exists.
+    gatherSystem(w, DT);
+    expect(readSubState(worker)).toBe('toDepot');
+    expect(worker.gatherHomeId).toBe(cc1.id);
+
+    // A new fully-built CC#2 spawns close to the node, west of the mineral —
+    // outside the mineral footprint and the worker's eastward path to CC#1.
+    const cc2 = spawnBuilding(w, 'commandCenter', 'player', 20, 35);
+
+    // Drive through one full deposit cycle: toDepot → depositing → toNode →
+    // mining → (next walkToHome) → toDepot. The unconditional recompute in
+    // walkToHome must now pick CC#2 since it's nearer the node.
+    let secondToDepot = false;
+    let sawDeposit = false;
+    let prev: string | undefined = readSubState(worker);
+    for (let i = 0; i < 20 * 120 && !secondToDepot; i++) {
+      gatherSystem(w, DT);
+      movementSystem(w, DT);
+      const cur = readSubState(worker);
+      if (cur === 'depositing') sawDeposit = true;
+      if (sawDeposit && prev !== 'toDepot' && cur === 'toDepot') {
+        secondToDepot = true;
+      }
+      prev = cur;
+    }
+    expect(secondToDepot).toBe(true);
+    expect(worker.gatherHomeId).toBe(cc2.id);
+  });
+
+  it('home CC death triggers node-based fallback to a nearer surviving CC', () => {
+    const w = createWorld();
+    const cc1 = spawnBuilding(w, 'commandCenter', 'player', 10, 10);
+    const { node } = spawnNodeWithDepot(w, 36, 12, 1500);
+    const worker = spawnUnit(w, 'worker', 'player', cellToPx(34, 12));
+    worker.command = { type: 'gather', nodeId: node.id };
+    // Pre-arm into mining; first transition will set toDepot via walkToHome.
+    primeMining(worker, node.id, cc1.id);
+
+    // Tick: mining → toDepot, home is still CC#1 since it's the only one.
+    gatherSystem(w, DT);
+    expect(readSubState(worker)).toBe('toDepot');
+    expect(worker.gatherHomeId).toBe(cc1.id);
+
+    // Kill CC#1 and spawn a closer fully-built CC#2 near the node. The
+    // toDepot home-died fallback must reroute via findNearestCCToNode.
+    markDead(w, cc1.id);
+    const cc2 = spawnBuilding(w, 'commandCenter', 'player', 32, 8);
+
+    // Drive ticks; toDepot's path-empty fallback fires when the worker
+    // arrives at the (now dead) CC#1 perimeter or its path is exhausted.
+    // Force the path-empty branch immediately to make the test deterministic.
+    worker.path = [];
+
+    let rerouted = false;
+    for (let i = 0; i < 20 * 60 && !rerouted; i++) {
+      gatherSystem(w, DT);
+      movementSystem(w, DT);
+      if (worker.gatherHomeId === cc2.id) rerouted = true;
+    }
+    expect(rerouted).toBe(true);
+    expect(worker.gatherHomeId).toBe(cc2.id);
   });
 });

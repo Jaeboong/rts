@@ -1,6 +1,11 @@
 import type { World } from '../world';
 
-const GAS_PER_SECOND = 5;
+// Phase 68-C: gas income tuned down from 5/sec → 4/sec. Tank_push at the
+// previous rate funded tanks too cheaply (tank=200gas/30s ≈ 6.7gas/sec; one
+// refinery covered ~75% of a single factory's appetite, two refineries
+// over-supplied). 4/sec gives a sharper "you need a 2nd refinery to fully
+// run a factory" signal and slows blanket tank decisions.
+const GAS_PER_SECOND = 4;
 
 // Active refineries accumulate fractional gas; integer overflow is added to
 // the owning team's gas pool each tick. Both teams produce — Phase 43 removed

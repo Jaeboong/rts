@@ -39,6 +39,11 @@ describe('runPlayers', () => {
 
   it('applies returned AICommand from a player', () => {
     const w = createWorld();
+    // Phase 68-D Item 1: gather distance gate requires an own CC within 30
+    // cells of the target node. CC at (5,30) is 25 cells Manhattan from node
+    // (30,30) — well within 30 — and its 15×15 footprint (5..19) doesn't
+    // collide with the supplyDepot at (30..34, 30..34) or the worker cell.
+    spawnBuilding(w, 'commandCenter', 'enemy', 5, 30);
     const node = spawnMineralNode(w, 30, 30, 1500);
     const depot = spawnBuilding(w, 'supplyDepot', 'enemy', 30, 30);
     node.depotId = depot.id;
@@ -57,6 +62,8 @@ describe('runPlayers', () => {
 
   it('forwards per-command results to onCommandResults after all applies', () => {
     const w = createWorld();
+    // Phase 68-D Item 1: gather distance gate requires an own CC near the node.
+    spawnBuilding(w, 'commandCenter', 'enemy', 5, 30);
     const node = spawnMineralNode(w, 30, 30, 1500);
     const depot = spawnBuilding(w, 'supplyDepot', 'enemy', 30, 30);
     node.depotId = depot.id;

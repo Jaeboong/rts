@@ -2,8 +2,12 @@ import type { Entity, EntityId, EntityKind, Vec2 } from '../../types';
 import { isCellBlocked, pxToCell, type World } from '../world';
 import { queryRadius, updateEntityInGrid } from './spatial-grid';
 
-const UNIT_KINDS: ReadonlySet<EntityKind> = new Set<EntityKind>([
-  'worker',
+// Phase 68-B: workers are EXCLUDED from unit-vs-unit collision entirely. They
+// pass through any unit (including other workers) freely. Building footprints
+// still block workers via grid occupancy (see pathfinding.ts / world.ts), so
+// "walk through a CC" is impossible regardless of this set. The user's
+// motivation: gathering chains were blocking military pathing through a base.
+const COLLISION_KINDS: ReadonlySet<EntityKind> = new Set<EntityKind>([
   'marine',
   'tank',
   'tank-light',
@@ -30,16 +34,18 @@ const collisionCandidates: EntityId[] = [];
 const seenForA = new Set<EntityId>();
 
 function isCollisionParticipant(e: Entity): boolean {
-  return UNIT_KINDS.has(e.kind) && !e.dead && e.radius !== undefined;
+  return COLLISION_KINDS.has(e.kind) && !e.dead && e.radius !== undefined;
 }
 
 // Phase 59: moving non-medic units are rigid — they push others but resist
 // being pushed off their path. Medic is the explicit exception (always
-// kickable) so non-medic units can shove medics out of their way. Workers
-// in any active gather sub-state remain solid (existing rule).
+// kickable) so non-medic units can shove medics out of their way.
+//
+// Workers are no longer collision participants (Phase 68-B), so the
+// worker-specific branch that previously lived here is gone — only medic and
+// path-driven exemptions remain for the kinds in COLLISION_KINDS.
 function isExempt(e: Entity): boolean {
   if (e.kind === 'medic') return false;
-  if (e.kind === 'worker' && e.gatherSubState !== undefined) return true;
   if (e.path && e.path.length > 0) return true;
   return false;
 }

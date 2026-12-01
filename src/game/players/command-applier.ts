@@ -24,7 +24,16 @@ import {
 } from '../placement';
 import { inBounds, type World } from '../world';
 
+import { jitterTarget } from './command-applier-jitter';
+import { unitIdsContainOwnMilitary } from './command-applier-military';
+import { applySetRally } from './command-applier-rally';
+import type { ApplyResult } from './command-applier-types';
 import type { AICommand } from './types';
+
+// Re-export so the existing command-applier-jitter.test.ts suite still imports
+// from './command-applier' (test moved to its own helper file shouldn't force
+// a test-side import path change).
+export { jitterTarget };
 
 const UNIT_KINDS: ReadonlySet<string> = new Set([
   'worker',
@@ -44,13 +53,10 @@ const BUILDING_KINDS: ReadonlySet<string> = new Set([
   'supplyDepot',
 ]);
 
-/**
- * Result of applying a single AICommand. `ok:true` means the command had at
- * least one effective per-target application (e.g. a `move` with one valid
- * unit out of three is still ok). `ok:false` carries a short human-readable
- * reason — the LLM-facing prompt re-shows these so the model can self-correct.
- */
-export type ApplyResult = { readonly ok: true } | { readonly ok: false; readonly reason: string };
+// Phase 68-C: ApplyResult moved to ./command-applier-types so helper modules
+// (command-applier-rally) can return the same shape without circular imports.
+// Re-exported here so existing consumers keep their existing import path.
+export type { ApplyResult };
 
 /**
  * Validates and applies a single AI command on behalf of `team`. Returns a
@@ -135,6 +141,34 @@ function inWorldPx(p: Vec2): boolean {
   return inBounds(cellX, cellY);
 }
 
+// Phase 68-D: Manhattan distance in CELLS between `node` and the nearest
+// fully-built, alive own-team commandCenter. Returns null when no CC exists.
+// Both endpoints use top-left cell coords (Entity.cellX/cellY for buildings;
+// fall back to floor(pos.x/CELL) for entities that don't have cellX set).
+// Manhattan = |dx| + |dy| in cell units — matches production.md's "20 cells"
+// rule. Under-construction CCs are excluded so a half-built forward CC can't
+// silently authorize cross-map gather while still being a target for `build`.
+function nearestOwnCCManhattanCells(
+  world: World,
+  team: Team,
+  node: Entity,
+): number | null {
+  const nx = node.cellX ?? Math.floor(node.pos.x / CELL);
+  const ny = node.cellY ?? Math.floor(node.pos.y / CELL);
+  let best: number | null = null;
+  for (const e of world.entities.values()) {
+    if (e.kind !== 'commandCenter') continue;
+    if (e.team !== team) continue;
+    if (e.dead) continue;
+    if (e.underConstruction) continue;
+    const cx = e.cellX ?? Math.floor(e.pos.x / CELL);
+    const cy = e.cellY ?? Math.floor(e.pos.y / CELL);
+    const d = Math.abs(nx - cx) + Math.abs(ny - cy);
+    if (best === null || d < best) best = d;
+  }
+  return best;
+}
+
 function applyMove(
   world: World,
   team: Team,
@@ -143,7 +177,17 @@ function applyMove(
   attackMove: boolean,
 ): ApplyResult {
   if (!inWorldPx(target)) return reject(`move target out of bounds (${target.x},${target.y})`);
+  // Phase 68-C: ban bare `move` against military entities. The LLM combat
+  // agent was using move() to suicide-rush a single point; force them onto
+  // attackMove (which respects the auto-acquire / combatHold path). Workers
+  // can still receive plain move (e.g. repositioning to a build site).
+  if (!attackMove && unitIdsContainOwnMilitary(world, team, unitIds)) {
+    return reject(
+      `military units may only receive attackMove (not move) — use {type: 'attackMove', ...} instead`,
+    );
+  }
   const clamped = clampMoveTargetToWalkable(world, target);
+  const count = unitIds.length;
   let any = false;
   for (const id of unitIds) {
     const u = world.entities.get(id);
@@ -156,9 +200,14 @@ function applyMove(
       warnInvalid(`worker ${id} is building (currently constructing #${busy.buildingId}); cancel first or wait for completion`);
       continue;
     }
+    // Per-unit jitter so the group fans out at the destination instead of
+    // stacking. Only applied for groups (count >= MIN_GROUP_FOR_JITTER); a
+    // singleton/pair keeps the raw clamped target so precision orders aren't
+    // perturbed.
+    const perUnitTarget = jitterTarget(clamped, id, count);
     u.command = attackMove
-      ? { type: 'attackMove', target: { x: clamped.x, y: clamped.y } }
-      : { type: 'move', target: { x: clamped.x, y: clamped.y } };
+      ? { type: 'attackMove', target: { x: perUnitTarget.x, y: perUnitTarget.y } }
+      : { type: 'move', target: { x: perUnitTarget.x, y: perUnitTarget.y } };
     u.path = null;
     u.attackTargetId = null;
     u.attackEffectMs = 0;
@@ -174,6 +223,16 @@ function applyAttack(
   unitIds: readonly EntityId[],
   targetId: EntityId,
 ): ApplyResult {
+  // Phase 68-C: ban bare `attack` against military entities. The combat
+  // system's auto-acquire makes explicit attack redundant — attackMove
+  // already engages anything in sightRange. Forcing attackMove here keeps
+  // the path through combatHold / range-break logic instead of the bare
+  // chase that ignores defensive positioning.
+  if (unitIdsContainOwnMilitary(world, team, unitIds)) {
+    return reject(
+      `military units may only receive attackMove (not attack) — use {type: 'attackMove', ...} instead`,
+    );
+  }
   const target = world.entities.get(targetId);
   if (!target || target.dead || target.hp <= 0) {
     return reject(`attack target ${targetId} missing or dead`);
@@ -204,6 +263,16 @@ function applyAttack(
   return OK;
 }
 
+// Phase 68-D: max Manhattan distance (cells) from a gather node to the issuing
+// team's nearest CC. Beyond this, applyGather rejects — workers shouldn't walk
+// cross-map to a far supplyDepot/mineralNode the LLM happened to pick. Uses
+// Manhattan to match the production prompt's "20 cells" rule (also Manhattan)
+// while leaving 10-cell slack for "almost-in-range" expansion sites the
+// commander has authorized but not yet covered with a CC. Pos-based distance
+// (CC pos = center, node pos = center) — cleaner than footprint-corner math
+// and matches gather.ts' internal distance computation.
+const GATHER_MAX_CC_CELLS = 30;
+
 function applyGather(
   world: World,
   team: Team,
@@ -215,6 +284,20 @@ function applyGather(
   // Worker accepts either a mineralNode or a supplyDepot; gather system resolves.
   if (node.kind !== 'mineralNode' && node.kind !== 'supplyDepot') {
     return reject(`gather target ${nodeId} kind=${node.kind} not gatherable`);
+  }
+  // Phase 68-D Item 1: distance gate. Reject if the target node is more than
+  // GATHER_MAX_CC_CELLS Manhattan cells from any of `team`'s commandCenters.
+  // Boundary: ≤ accepts (a node exactly at 30 cells passes).
+  const dCells = nearestOwnCCManhattanCells(world, team, node);
+  if (dCells === null) {
+    return reject(
+      `gather node #${nodeId} has no own commandCenter to anchor economic range — build a CC first`,
+    );
+  }
+  if (dCells > GATHER_MAX_CC_CELLS) {
+    return reject(
+      `gather node #${nodeId} is ${dCells} cells from nearest CC — beyond ${GATHER_MAX_CC_CELLS}-cell economic range. Build a CC closer to it first, or pick a nearer node.`,
+    );
   }
   let any = false;
   for (const id of unitIds) {
@@ -376,72 +459,6 @@ function applyProduce(
     remainingSeconds: def.seconds,
   });
   return OK;
-}
-
-// Multiplier on the offending enemy's attackRange used for rally-safety
-// rejection. Rationale: produced units WALK to the rally on a path that may
-// graze enemy fire arcs; we want a buffer so the rally itself isn't sitting
-// just outside attack range while the path still crosses through it. 1.5×
-// attackRange (pixels) is the smallest margin that empirically prevents the
-// "rally at marine sight edge → produced units die en route" loop without
-// rejecting reasonable forward rallies that are already a screen away.
-const RALLY_ENEMY_RANGE_MULTIPLIER = 1.5;
-
-function applySetRally(
-  world: World,
-  team: Team,
-  buildingId: EntityId,
-  pos: Vec2,
-): ApplyResult {
-  const b = world.entities.get(buildingId);
-  if (!isAliveBuilding(b, team)) return reject(`setRally building ${buildingId} invalid`);
-  if (!canBuildingProduceUnits(b.kind as BuildingKind)) {
-    return reject(`setRally building ${buildingId} (${b.kind}) has no rally`);
-  }
-  if (!inWorldPx(pos)) return reject(`setRally pos out of bounds (${pos.x},${pos.y})`);
-  // Reject rallies inside enemy attack envelopes. Without this, produced units
-  // walk into fire and die en route — and the LLM has no signal that the rally
-  // is the cause (setRally itself always succeeds in isolation, the deaths
-  // appear in the next event-tracker brief detached from the prior decision).
-  // Iterate ALL enemy entities (not just unit kinds) — turrets are buildings
-  // with attackRange > 0 and matter as much as marines for rally safety.
-  const danger = findEnemyAttackerNear(world, team, pos);
-  if (danger !== null) {
-    const cellX = Math.floor(danger.enemy.pos.x / CELL);
-    const cellY = Math.floor(danger.enemy.pos.y / CELL);
-    return reject(
-      `setRally: rally point (${pos.x}, ${pos.y}) is within attackRange of enemy ${danger.enemy.kind}#${danger.enemy.id} at (${cellX}, ${cellY}) — produced units will die en route`,
-    );
-  }
-  b.rallyPoint = { x: pos.x, y: pos.y };
-  return OK;
-}
-
-interface RallyDanger {
-  readonly enemy: Entity;
-  readonly distSq: number;
-}
-
-// Returns the first enemy whose attack envelope contains `pos`, or null if the
-// rally is safe. Uses squared distance to avoid sqrt in the hot path; the
-// threshold is also squared accordingly.
-function findEnemyAttackerNear(world: World, team: Team, pos: Vec2): RallyDanger | null {
-  for (const e of world.entities.values()) {
-    if (e.dead || e.hp <= 0) continue;
-    if (e.team === team || e.team === 'neutral') continue;
-    const range = e.attackRange;
-    // attackRange===0 is treated identical to undefined: workers, CC, depot,
-    // refinery — anything without a weapon — is not a rally hazard.
-    if (range === undefined || range <= 0) continue;
-    const dx = pos.x - e.pos.x;
-    const dy = pos.y - e.pos.y;
-    const distSq = dx * dx + dy * dy;
-    const threshold = range * RALLY_ENEMY_RANGE_MULTIPLIER;
-    if (distSq <= threshold * threshold) {
-      return { enemy: e, distSq };
-    }
-  }
-  return null;
 }
 
 function applyCancel(

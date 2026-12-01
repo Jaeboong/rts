@@ -8,6 +8,8 @@ import {
   type Team,
   type Vec2,
 } from '../types';
+import { buildClearance } from './clearance';
+import { createIncomeTracker, type IncomeTracker } from './income-tracker';
 import { TILE_DEFS } from './map/tiles';
 import type { TileKind } from './map/types';
 import {
@@ -27,6 +29,12 @@ export interface World {
   // Per-cell tile kind (length = GRID_W * GRID_H). Default 'grass-1' on creation;
   // map presets overwrite via applyMap() at scene load. Read by pathfinding.
   tiles: TileKind[];
+  // Phase 61: per-cell max-disc-radius-in-pixels that fits at this cell's
+  // center without crossing a blocked-tile boundary. Recomputed by
+  // buildClearance() whenever world.tiles is mutated (createWorld, resetWorld,
+  // applyMap, custom-map load). Read by findPath to gate large-radius units
+  // out of narrow corridors.
+  clearance: Uint8Array;
   selection: Set<EntityId>;
   placement: { team: Team; buildingKind: BuildingKind } | null;
   attackMode: boolean;
@@ -37,6 +45,10 @@ export interface World {
   // cleanupDead at end-of-tick to remove the entity + release stamped resources
   // without a per-tick full entity scan.
   deathQueue: EntityId[];
+  // Phase 68-C: per-team mineral/gas income tracker. Sampled at end of every
+  // tick by simulate.runIncomeTrackerSnapshot. Read via incomePerMin() to
+  // surface "minerals/min" + "gas/min" in the Commander prompt.
+  incomeTracker: IncomeTracker;
 }
 
 export function createWorld(): World {
@@ -46,22 +58,40 @@ export function createWorld(): World {
   // Walkable default — preserves existing test semantics where empty grids
   // route freely; presets overwrite at load time.
   for (let i = 0; i < tiles.length; i++) tiles[i] = 'grass-1';
+  const clearance = buildClearance({ tiles });
   return {
     tickCount: 0,
     entities: new Map(),
     nextId: 1,
-    resources: { player: 500, enemy: 0, neutral: 0 },
-    // Per-team gas. Enemy starts at 0 by design — they MUST build a refinery
-    // before producing tank/medic (Phase 43: removes the previous gas waiver).
-    gas: { player: 200, enemy: 0, neutral: 0 },
+    // Computer-player stipend (replaces old Phase 39 250-mineral seed in
+    // main.ts): enemy starts with minerals 400 / gas 200 and earns passive
+    // income via passiveIncomeSystem (5 mineral/sec; passive gas removed in Phase 68-C). Seeded at
+    // createWorld() so any view snapshot taken before main.ts post-init hooks
+    // (e.g., agent warmup at tick 0) already sees the correct stipend.
+    resources: { player: 500, enemy: 400, neutral: 0 },
+    gas: { player: 200, enemy: 200, neutral: 0 },
     occupancy: occ,
     tiles,
+    clearance,
     selection: new Set(),
     placement: null,
     attackMode: false,
     spatialGrid: createSpatialGrid(),
     deathQueue: [],
+    incomeTracker: createIncomeTracker(),
   };
+}
+
+// Phase 61: rebuild the clearance map after a tile mutation. Cheap (~262k
+// cell ops at 256²) so callers don't need to be surgical. Mutates
+// world.clearance in-place to keep references stable.
+export function rebuildClearance(world: World): void {
+  const fresh = buildClearance(world);
+  if (world.clearance.length === fresh.length) {
+    world.clearance.set(fresh);
+  } else {
+    world.clearance = fresh;
+  }
 }
 
 // Pure read of tile walkability — water tiles report blocked, all others walkable.
@@ -184,16 +214,18 @@ export function resetWorld(world: World): void {
   world.entities.clear();
   world.nextId = 1;
   world.resources.player = 500;
-  world.resources.enemy = 0;
+  world.resources.enemy = 400;
   world.resources.neutral = 0;
   world.gas.player = 200;
-  world.gas.enemy = 0;
+  world.gas.enemy = 200;
   world.gas.neutral = 0;
   world.occupancy.fill(-1);
   for (let i = 0; i < world.tiles.length; i++) world.tiles[i] = 'grass-1';
+  rebuildClearance(world);
   world.selection.clear();
   world.placement = null;
   world.attackMode = false;
   world.spatialGrid = createSpatialGrid();
   world.deathQueue.length = 0;
+  world.incomeTracker = createIncomeTracker();
 }

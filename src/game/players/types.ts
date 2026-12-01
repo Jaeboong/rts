@@ -36,6 +36,13 @@ export interface GameView {
   readonly visibleEnemies: readonly ViewEntity[];
   readonly visibleResources: readonly ViewEntity[];
   readonly mapInfo: { readonly w: number; readonly h: number; readonly cellPx: number };
+  // Phase 68-C: per-minute income estimates over the last ~10s, populated by
+  // buildView from world.incomeTracker. Surfaced to the Commander prompt as
+  // "Income (last 10s, /min): minerals=X, gas=Y" — used to bias productionFocus
+  // away from tank_push when gas income is too low to sustain it.
+  // Optional: legacy test fixtures construct GameView directly without an
+  // IncomeTracker; consumers treat undefined as zero income.
+  readonly income?: { readonly minerals: number; readonly gas: number };
 }
 
 export type AICommand =

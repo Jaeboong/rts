@@ -5,14 +5,25 @@ import { panBy } from './game/camera';
 import { createGame, startGame, type Game } from './game/loop';
 import { runFrame } from './game/handler';
 import { startCombatTrace } from './game/systems/combat';
+import { CombatAgent } from './game/players/agents/combat';
+import { CommanderAgent } from './game/players/agents/commander';
+import { ProductionAgent } from './game/players/agents/production';
 import { HumanPlayer } from './game/players/human-player';
+import { attachInspector } from './game/players/inspector-broadcast';
+import { MultiAgentPlayer } from './game/players/multi-agent-player';
 import { NanoclawPlayer } from './game/players/nanoclaw-player';
 import { NoOpPlayer } from './game/players/no-op-player';
 import { OpenClawPlayer } from './game/players/openclaw-player';
 import { ScriptedAI } from './game/players/scripted-ai';
 import type { InspectableLLMPlayer, Player } from './game/players/types';
 import { runTick } from './game/simulate';
-import { cellToPx, createWorld, resetWorld, type World } from './game/world';
+import {
+  cellToPx,
+  createWorld,
+  rebuildClearance,
+  resetWorld,
+  type World,
+} from './game/world';
 import { deserializeEditorMap, type EditorMapJson } from './editor/editor-io';
 import type { EditorEntity } from './editor/editor-state';
 import { loadSprites } from './render/sprites';
@@ -56,12 +67,14 @@ applyMap(world, tiles, spawns);
 // only enemyDummy units for enemy mains; richer seeding belongs in the preset
 // (or a separate fixture) in a future phase.
 //
-// Phase 39: enemy starts with 250 minerals so the Tier-3 build order can
-// reach Barracks within the 60s budget — at 0 minerals + 2 workers (~1
-// mineral/sec each on a fresh node) the 150-mineral Barracks gate alone takes
-// 75s before the 20s build, blowing the 60s checklist target.
+// Enemy starts with a stipend (minerals 400, gas 200) and gains a passive
+// income (5 mineral/sec, 2 gas/sec via passiveIncomeSystem) so the AI player
+// can recover from "0 workers + 0 minerals" deadlock states and offset the
+// human's micromanagement advantage. Old Phase 39 budget (250 + 0 gas) gets
+// superseded — Tier-3 still hits Barracks within 60s, with cushion to spare.
 seedEnemyTier1Infra(world);
-world.resources.enemy = 250;
+world.resources.enemy = 400;
+world.gas.enemy = 200;
 
 function seedEnemyTier1Infra(w: World): void {
   const enemyCC = findEntity(w, (e) => e.kind === 'commandCenter' && e.team === 'enemy');
@@ -125,6 +138,9 @@ function centerCameraOnPlayerCC(g: Game, canvas: HTMLCanvasElement): void {
 function applyCustomMapToWorld(world: World, json: EditorMapJson): void {
   resetWorld(world);
   for (let i = 0; i < json.tiles.length; i++) world.tiles[i] = json.tiles[i];
+  // Phase 61: tiles changed → rebuild clearance before spawning so any unit
+  // pathing on tick 0 sees correct unit-radius gating.
+  rebuildClearance(world);
   let dropped = 0;
   for (const e of json.entities) {
     if (!spawnFromEditor(world, e)) {
@@ -203,10 +219,37 @@ interface EnemyRegistry {
 }
 
 function buildEnemyRegistry(world: World): Record<EnemyKind, EnemyRegistry> {
+  // Phase 64-D: VITE_OPENCLAW_AGENTS='multi' instantiates the full 3-agent
+  // pipeline (Commander + Production + Combat) inside MultiAgentPlayer.
+  // Default ('single' or undefined) keeps the existing single-agent
+  // OpenClawPlayer untouched as the fallback path.
+  const useMulti = import.meta.env.VITE_OPENCLAW_AGENTS === 'multi';
   return {
     none: { factory: () => new NoOpPlayer('enemy'), player: null },
     claude: { factory: () => new NanoclawPlayer('enemy'), player: null },
-    codex: { factory: () => new OpenClawPlayer('enemy'), player: null },
+    codex: {
+      factory: () => {
+        if (useMulti) {
+          console.info(
+            '[ai] using multi-agent player (commander+production+combat, chain-fire)',
+          );
+          const commander = new CommanderAgent({ team: 'enemy' });
+          const production = new ProductionAgent();
+          const combat = new CombatAgent();
+          const player = new MultiAgentPlayer('enemy', { commander, production, combat });
+          // Phase 64-E: dev-only AI inspector broadcast. Production builds skip
+          // this entirely (zero overhead). Open localhost:5173/ai.html in a
+          // second tab to observe live agent activity.
+          if (import.meta.env.DEV) {
+            attachInspector(player);
+            console.info('[ai] attached inspector broadcaster (channel: rts2-ai-inspector)');
+          }
+          return player;
+        }
+        return new OpenClawPlayer('enemy');
+      },
+      player: null,
+    },
     scripted: { factory: () => new ScriptedAI('enemy', world), player: null },
   };
 }

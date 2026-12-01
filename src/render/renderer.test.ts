@@ -43,8 +43,8 @@ describe('getRallyVisualizations', () => {
 
     const out = getRallyVisualizations(w);
     expect(out).toHaveLength(1);
-    // barracks is 15×15 starting at cell (5,5) → center pixel (5+7.5, 5+7.5) * CELL = 12.5 * CELL.
-    expect(out[0].from).toEqual({ x: 12.5 * CELL, y: 12.5 * CELL });
+    // barracks is 7×14 starting at cell (5,5) → center pixel (5+3.5, 5+7) * CELL.
+    expect(out[0].from).toEqual({ x: 8.5 * CELL, y: 12 * CELL });
     expect(out[0].to).toEqual(rally);
   });
 
@@ -120,16 +120,16 @@ describe('shouldDrawHpBar', () => {
 describe('computePlacementPreview', () => {
   it('non-refinery: TL offset by half-size, valid on empty ground', () => {
     const w = createWorld();
-    // Barracks is 15×15, half = 7. Click at center of cell (17,17) → TL = (10,10).
+    // Barracks is 7×14, half = (3,7). Click at center of cell (17,17) → TL = (14,10).
     const preview = computePlacementPreview(w, 'barracks', {
       x: 17 * CELL + 4,
       y: 17 * CELL + 4,
     });
     expect(preview).not.toBeNull();
-    expect(preview!.cellX).toBe(10);
+    expect(preview!.cellX).toBe(14);
     expect(preview!.cellY).toBe(10);
-    expect(preview!.sizeW).toBe(15);
-    expect(preview!.sizeH).toBe(15);
+    expect(preview!.sizeW).toBe(7);
+    expect(preview!.sizeH).toBe(14);
     expect(preview!.valid).toBe(true);
   });
 

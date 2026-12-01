@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { GRID_W } from '../types';
 import {
   createEditorState,
+  DEFAULT_MINERAL_REMAINING,
   eraseAtCell,
   paintBrush,
   paintTile,
@@ -88,7 +89,7 @@ describe('map editor logic', () => {
 
     const entity = placeSelectedEntity(state, 9, 9);
 
-    expect(entity).toEqual({ kind: 'mineralNode', cellX: 9, cellY: 9, remaining: 1500 });
+    expect(entity).toEqual({ kind: 'mineralNode', cellX: 9, cellY: 9, remaining: DEFAULT_MINERAL_REMAINING });
   });
 
   it('enemyDummy is always team enemy regardless of selectedTeam', () => {
@@ -130,7 +131,7 @@ describe('map editor logic', () => {
     expect(restored.name).toBe('test map');
     expect(restored.tiles[6 * GRID_W + 5]).toBe('dirt-1');
     expect(restored.entities).toEqual([
-      { kind: 'mineralNode', cellX: 17, cellY: 220, remaining: 1500 },
+      { kind: 'mineralNode', cellX: 17, cellY: 220, remaining: DEFAULT_MINERAL_REMAINING },
     ]);
   });
 });

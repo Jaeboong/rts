@@ -15,3 +15,13 @@ dist/
 # Sprite/tile slicing backups
 public/sprites/.backup-rgb/
 public/tiles/.backup-rgb/
+
+# Mode-specific local env (e.g. .env.multi for npm run dev:multi)
+.env.*
+
+# Trace dumps / one-off analysis scripts
+trace-baseline.json
+*.tmprunner.sh
+
+# Claude Code runtime lock
+.claude/scheduled_tasks.lock

@@ -44,7 +44,7 @@ function makeGame(world: World, input: InputState): Game {
 }
 
 describe("'l' hotkey (Factory → tank-light)", () => {
-  it("Factory selected + 'l' edge → tank-light queued (120 min + 30 gas deducted)", () => {
+  it("Factory selected + 'l' edge → tank-light queued (120 min + 70 gas deducted)", () => {
     const w = createWorld();
     const fac = spawnBuilding(w, 'factory', 'player', 30, 30);
     w.selection.add(fac.id);
@@ -56,7 +56,7 @@ describe("'l' hotkey (Factory → tank-light)", () => {
     expect(fac.productionQueue!.length).toBe(1);
     expect(fac.productionQueue![0].produces).toBe('tank-light');
     expect(w.resources.player).toBe(500 - 120);
-    expect(w.gas.player).toBe(100 - 30);
+    expect(w.gas.player).toBe(100 - 70);
   });
 
   it("Worker selected + 'l' edge → no-op (Worker is not a producer)", () => {
@@ -86,7 +86,7 @@ describe("'l' hotkey (Factory → tank-light)", () => {
     expect(fac.productionQueue!.length).toBe(1);
     expect(fac.productionQueue![0].produces).toBe('tank-light');
     expect(w.resources.player).toBe(500 - 120);
-    expect(w.gas.player).toBe(100 - 30);
+    expect(w.gas.player).toBe(100 - 70);
   });
 
   it("placement-mode active + 'l' → no-op", () => {

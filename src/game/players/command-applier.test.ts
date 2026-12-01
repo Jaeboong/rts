@@ -41,6 +41,10 @@ describe('applyAICommand: team rejection', () => {
 describe('applyAICommand: gather success', () => {
   it('issues gather to an owned worker on a depot-claimed node', () => {
     const w = createWorld();
+    // Phase 68-D Item 1: gather distance gate requires an own CC within
+    // GATHER_MAX_CC_CELLS of the target node. Spawn an enemy CC at (20,20)
+    // so node (30,30) is 20 cells Manhattan (well within the 30-cell limit).
+    spawnBuilding(w, 'commandCenter', 'enemy', 20, 20);
     const node = spawnMineralNode(w, 30, 30, 1500);
     const depot = spawnBuilding(w, 'supplyDepot', 'enemy', 30, 30);
     node.depotId = depot.id;
@@ -74,9 +78,10 @@ describe('applyAICommand: gather success', () => {
 
   it('rejects gather on a non-worker unit', () => {
     const w = createWorld();
+    spawnBuilding(w, 'commandCenter', 'player', 20, 20);
     const marine = spawnUnit(w, 'marine', 'player', cellToPx(5, 5));
-    const node = spawnMineralNode(w, 30, 30, 1500);
-    const depot = spawnBuilding(w, 'supplyDepot', 'player', 30, 30);
+    const node = spawnMineralNode(w, 40, 40, 1500);
+    const depot = spawnBuilding(w, 'supplyDepot', 'player', 40, 40);
     node.depotId = depot.id;
     depot.mineralNodeId = node.id;
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -91,16 +96,20 @@ describe('applyAICommand: gather success', () => {
 });
 
 describe('applyAICommand: move / attackMove', () => {
-  it('move sets command on owned unit and clamps walkable', () => {
+  // Phase 68-C: bare `move` is banned for military — workers still accept it
+  // (used for non-gather repositioning to a build site, etc.). Rewrote to
+  // exercise the worker path; the marine path is covered by the dedicated
+  // "Phase 68-C military move/attack ban" suite.
+  it('move on a worker sets command and clamps walkable', () => {
     const w = createWorld();
-    const m = spawnUnit(w, 'marine', 'player', cellToPx(5, 5));
+    const wkr = spawnUnit(w, 'worker', 'player', cellToPx(5, 5));
     const ok = applyAICommand(w, 'player', {
       type: 'move',
-      unitIds: [m.id],
+      unitIds: [wkr.id],
       target: { x: 200, y: 200 },
     });
     expect(ok.ok).toBe(true);
-    expect(m.command?.type).toBe('move');
+    expect(wkr.command?.type).toBe('move');
   });
 
   it('attackMove sets attackMove command', () => {
@@ -115,13 +124,13 @@ describe('applyAICommand: move / attackMove', () => {
     expect(m.command?.type).toBe('attackMove');
   });
 
-  it('rejects move target out of map bounds', () => {
+  it('rejects move target out of map bounds (worker target)', () => {
     const w = createWorld();
-    const m = spawnUnit(w, 'marine', 'player', cellToPx(5, 5));
+    const wkr = spawnUnit(w, 'worker', 'player', cellToPx(5, 5));
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const ok = applyAICommand(w, 'player', {
       type: 'move',
-      unitIds: [m.id],
+      unitIds: [wkr.id],
       target: { x: -10, y: -10 },
     });
     expect(ok.ok).toBe(false);
@@ -130,20 +139,14 @@ describe('applyAICommand: move / attackMove', () => {
 });
 
 describe('applyAICommand: attack', () => {
-  it('issues attack on enemy by attack-capable owned unit', () => {
-    const w = createWorld();
-    const m = spawnUnit(w, 'marine', 'player', cellToPx(5, 5));
-    const e = spawnUnit(w, 'enemyDummy', 'enemy', cellToPx(20, 20));
-    const ok = applyAICommand(w, 'player', {
-      type: 'attack',
-      unitIds: [m.id],
-      targetId: e.id,
-    });
-    expect(ok.ok).toBe(true);
-    expect(m.command).toEqual({ type: 'attack', targetId: e.id });
-  });
+  // Phase 68-C: `attack` against military is REJECTED outright with a
+  // "use attackMove" hint. Since only military have attackRange, the bare
+  // `attack` AI command is effectively dead-code for the LLM — every path
+  // either hits the military reject or the no-attackRange reject. These
+  // tests cover the rejection paths; the dedicated "Phase 68-C military
+  // move/attack ban" suite covers the hint-message contract.
 
-  it('rejects attack on friendly target', () => {
+  it('rejects attack on friendly target (military reject fires first)', () => {
     const w = createWorld();
     const m = spawnUnit(w, 'marine', 'player', cellToPx(5, 5));
     const ally = spawnUnit(w, 'marine', 'player', cellToPx(20, 20));
@@ -217,101 +220,8 @@ describe('applyAICommand: produce', () => {
   });
 });
 
-describe('applyAICommand: setRally / cancel', () => {
-  it('setRally sets the rallyPoint on a producer building', () => {
-    const w = createWorld();
-    const cc = spawnBuilding(w, 'commandCenter', 'enemy', 10, 10);
-    const ok = applyAICommand(w, 'enemy', {
-      type: 'setRally',
-      buildingId: cc.id,
-      pos: { x: 200, y: 200 },
-    });
-    expect(ok.ok).toBe(true);
-    expect(cc.rallyPoint).toEqual({ x: 200, y: 200 });
-  });
-
-  it('setRally accepts a safe rally with no enemies in range', () => {
-    const w = createWorld();
-    const cc = spawnBuilding(w, 'commandCenter', 'player', 10, 10);
-    // Distant enemy marine — rally well outside attackRange (160px * 1.5 = 240px).
-    spawnUnit(w, 'marine', 'enemy', cellToPx(120, 120));
-    const ok = applyAICommand(w, 'player', {
-      type: 'setRally',
-      buildingId: cc.id,
-      pos: { x: 200, y: 200 },
-    });
-    expect(ok.ok).toBe(true);
-    expect(cc.rallyPoint).toEqual({ x: 200, y: 200 });
-  });
-
-  it('setRally rejects when an enemy marine is within attackRange of the rally', () => {
-    const w = createWorld();
-    const cc = spawnBuilding(w, 'commandCenter', 'player', 10, 10);
-    // Marine attackRange=160px. Place marine 100px from rally → within 160*1.5.
-    const marine = spawnUnit(w, 'marine', 'enemy', { x: 700, y: 700 });
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const r = applyAICommand(w, 'player', {
-      type: 'setRally',
-      buildingId: cc.id,
-      pos: { x: 700, y: 800 },
-    });
-    expect(r.ok).toBe(false);
-    if (!r.ok) {
-      expect(r.reason).toContain('setRally');
-      expect(r.reason).toContain('marine');
-      expect(r.reason).toContain(`#${marine.id}`);
-      expect(r.reason).toContain('produced units will die en route');
-    }
-    // Rally must NOT be set when rejected — fresh CC has rallyPoint=null.
-    expect(cc.rallyPoint).toBeNull();
-    warn.mockRestore();
-  });
-
-  it('setRally rejects when an enemy turret covers the rally point', () => {
-    const w = createWorld();
-    const cc = spawnBuilding(w, 'commandCenter', 'player', 10, 10);
-    // Turret attackRange = 12*16 = 192px. Place turret 100px from rally.
-    const turret = spawnBuilding(w, 'turret', 'enemy', 50, 50);
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const r = applyAICommand(w, 'player', {
-      type: 'setRally',
-      buildingId: cc.id,
-      pos: { x: turret.pos.x + 100, y: turret.pos.y },
-    });
-    expect(r.ok).toBe(false);
-    if (!r.ok) {
-      expect(r.reason).toContain('turret');
-      expect(r.reason).toContain(`#${turret.id}`);
-    }
-    warn.mockRestore();
-  });
-
-  it('setRally accepts a rally next to an enemy worker (no attackRange)', () => {
-    const w = createWorld();
-    const cc = spawnBuilding(w, 'commandCenter', 'player', 10, 10);
-    // Worker has no attackRange — must NOT trigger rally rejection.
-    spawnUnit(w, 'worker', 'enemy', { x: 700, y: 700 });
-    const ok = applyAICommand(w, 'player', {
-      type: 'setRally',
-      buildingId: cc.id,
-      pos: { x: 705, y: 705 },
-    });
-    expect(ok.ok).toBe(true);
-    expect(cc.rallyPoint).toEqual({ x: 705, y: 705 });
-  });
-
-  it('setRally accepts a rally next to an enemy CC (no attackRange)', () => {
-    const w = createWorld();
-    const myCc = spawnBuilding(w, 'commandCenter', 'player', 10, 10);
-    // Enemy CC has no weapon. (Turret-defended bases trigger via the turret entity.)
-    const enemyCc = spawnBuilding(w, 'commandCenter', 'enemy', 50, 50);
-    const ok = applyAICommand(w, 'player', {
-      type: 'setRally',
-      buildingId: myCc.id,
-      pos: { x: enemyCc.pos.x + 30, y: enemyCc.pos.y + 30 },
-    });
-    expect(ok.ok).toBe(true);
-  });
+describe('applyAICommand: cancel', () => {
+  // setRally tests live in command-applier-rally.test.ts (Phase 68-C split).
 
   it('cancel pops last queued production and refunds cost', () => {
     const w = createWorld();
@@ -342,6 +252,12 @@ describe('applyAICommand: building-worker hard guard', () => {
     site: ReturnType<typeof spawnBuilding>;
   } {
     const w = createWorld();
+    // Phase 68-D Item 1: gather distance gate needs an own CC anchor; place
+    // one at (60,60) so the (50,50) node used in the gather subtests sits 20
+    // cells Manhattan from it (well within the 30-cell threshold). CC's 15×15
+    // footprint covers (60..74) — clear of the (30,30) barracks site and the
+    // (50,50) node.
+    spawnBuilding(w, 'commandCenter', 'enemy', 60, 60);
     const worker = spawnUnit(w, 'worker', 'enemy', cellToPx(20, 20));
     const site = spawnBuilding(w, 'barracks', 'enemy', 30, 30, false);
     worker.command = { type: 'build', buildingId: site.id };
@@ -483,17 +399,20 @@ describe('applyAICommand: Result.reason content (LLM feedback)', () => {
     warn.mockRestore();
   });
 
-  it('move with mixed valid/invalid unitIds returns ok (batch semantics)', () => {
+  it('move with mixed valid/invalid worker unitIds returns ok (batch semantics)', () => {
+    // Phase 68-C: switched marine→worker. Bare `move` against military is
+    // rejected outright; worker move still applies the standard batch path
+    // (unknown ids logged, valid id accepted, outer ok=true).
     const w = createWorld();
-    const m = spawnUnit(w, 'marine', 'player', cellToPx(5, 5));
+    const wkr = spawnUnit(w, 'worker', 'player', cellToPx(5, 5));
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const r = applyAICommand(w, 'player', {
       type: 'move',
-      unitIds: [m.id, 99999],
+      unitIds: [wkr.id, 99999],
       target: { x: 200, y: 200 },
     });
     expect(r.ok).toBe(true);
-    expect(m.command?.type).toBe('move');
+    expect(wkr.command?.type).toBe('move');
     warn.mockRestore();
   });
 
@@ -513,3 +432,4 @@ describe('applyAICommand: Result.reason content (LLM feedback)', () => {
     warn.mockRestore();
   });
 });
+

@@ -35,6 +35,7 @@ export default defineConfig(({ mode }) => {
           main: resolve(__dirname, 'index.html'),
           admin: resolve(__dirname, 'admin.html'),
           editor: resolve(__dirname, 'editor.html'),
+          ai: resolve(__dirname, 'ai.html'),
         },
       },
     },
