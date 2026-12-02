@@ -6,15 +6,18 @@ import {
   selectModel,
   selectProvider,
   setAgentMode,
+  setClaudeBackend,
   setFast,
   setTeam,
+  CLAUDE_BACKENDS,
+  type ClaudeBackend,
   type MatchConfig,
 } from './match-config';
 import { EFFORT_LEVELS, findModel, modelsFor, type Effort, type ModelOption, type Provider } from './model-catalog';
 import { AGENT_ROLES, setRoleEffort, setRoleModel, type AgentMode, type AgentRole } from './team-config';
 
 const PROVIDERS: readonly { id: Provider; name: string; sub: string; color: string }[] = [
-  { id: 'claude', name: 'Claude', sub: 'Anthropic · via Nanoclaw', color: '#e07b39' },
+  { id: 'claude', name: 'Claude', sub: 'Anthropic · Nanoclaw or API', color: '#e07b39' },
   { id: 'codex', name: 'Codex', sub: 'OpenAI · via OpenClaw', color: '#e8e4d4' },
   { id: 'scripted', name: 'Scripted', sub: 'Offline · deterministic', color: '#6a7280' },
 ];
@@ -24,6 +27,20 @@ const ROLE_INFO: Record<AgentRole, { readonly name: string; readonly sub: string
   production: { name: 'Production', sub: 'Economy, builds and unit queues' },
   combat: { name: 'Combat', sub: 'Army control, every few seconds' },
 };
+
+const CLAUDE_BACKEND_LABEL: Record<ClaudeBackend, string> = { nanoclaw: 'Nanoclaw (subscription)', api: 'Anthropic API (key)' };
+
+function claudeBackendBlock(cfg: MatchConfig, a: LobbyActions, busy: boolean): readonly HTMLElement[] {
+  return [
+    el('div', { className: 'lb-label' }, 'Connection'),
+    segmented<ClaudeBackend>('claude-backend', CLAUDE_BACKENDS, cfg.claudeBackend, (v) => CLAUDE_BACKEND_LABEL[v],
+      (v) => a.change(setClaudeBackend(cfg, v)), () => busy),
+    el('div', { className: 'lb-hint' },
+      cfg.claudeBackend === 'api'
+        ? 'Calls the Anthropic API directly with CLAUDE_API_KEY from the config file. Billed as API usage; no WSL or Nanoclaw needed.'
+        : 'Runs through Nanoclaw on your Claude subscription login (starts WSL on deploy).'),
+  ];
+}
 
 const MODE_LABEL: Record<AgentMode, string> = { single: 'Single agent', team: '3-agent team' };
 
@@ -86,8 +103,10 @@ function teamBlock(cfg: MatchConfig, a: LobbyActions, busy: boolean): readonly H
 function fastToggle(cfg: MatchConfig, a: LobbyActions, busy: boolean): HTMLElement {
   const ok = fastAvailable(cfg);
   const hint = ok
-    ? 'Up to 2.5× faster output · API credits only, not on subscription login'
-    : 'Opus 5.5 and Fable 5.2 only · API credits only';
+    ? 'Up to 2.5× faster output at premium API pricing'
+    : cfg.claudeBackend === 'api'
+      ? 'Opus 5.5 and Fable 5.2 only'
+      : 'Needs the Anthropic API connection · Opus 5.5 and Fable 5.2 only';
   return el('button', {
     className: 'lb-card lb-toggle',
     attrs: { type: 'button', role: 'switch', 'aria-checked': cfg.fast ? 'true' : 'false', 'data-focus': 'fast', disabled: busy || !ok },
@@ -113,6 +132,7 @@ export function opponentPanel(s: LobbyState, a: LobbyActions, busy: boolean): HT
       el('div', { className: 'lb-hint' }, 'Rule-based build orders and attack waves. Runs fully offline with no model calls, so it starts instantly.'));
   }
   return panel('02', 'Opposing Commander', providers,
+    ...(cfg.provider === 'claude' ? claudeBackendBlock(cfg, a, busy) : []),
     el('div', { className: 'lb-label' }, 'Command structure'),
     segmented<AgentMode>('mode', ['single', 'team'], cfg.agentMode, (v) => MODE_LABEL[v], (v) => a.change(setAgentMode(cfg, v)), () => busy),
     ...(cfg.agentMode === 'team' ? teamBlock(cfg, a, busy) : singleBlock(cfg, a, busy)),

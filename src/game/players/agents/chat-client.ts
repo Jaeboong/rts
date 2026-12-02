@@ -12,16 +12,19 @@ export type AgentRole = 'commander' | 'production' | 'combat';
 // 'nanoclaw' asks the Nanoclaw host for one fresh, tool-less Claude call: the
 // role prompt replaces the agent's system prompt and no session is resumed,
 // so context never accumulates however long the game runs.
-export type ChatBackend = 'openclaw' | 'nanoclaw';
+// 'anthropic' sends the same body to the app's own server, which calls the
+// Anthropic API directly with the configured key (no Nanoclaw/WSL needed).
+export type ChatBackend = 'openclaw' | 'nanoclaw' | 'anthropic';
 
 const DEFAULT_ENDPOINT: Record<ChatBackend, string> = {
   openclaw: '/api/openclaw',
   nanoclaw: '/api/nanoclaw',
+  anthropic: '/api/anthropic',
 };
 
 export interface ChatClientOpts {
   readonly backend?: ChatBackend;
-  /** Nanoclaw only: model / effort / fast mode for this role. Effort defaults to the agent's own. */
+  /** Nanoclaw / Anthropic: model / effort / fast mode for this role. Effort defaults to the agent's own. */
   readonly llm?: LlmCallOptions;
   /** OpenClaw only: upstream provider model sent as the gateway override header. */
   readonly upstreamModel?: string;
@@ -100,7 +103,7 @@ export class ChatClient {
   }
 
   private requestBody(system: string, user: string, effort: AgentEffort): Record<string, unknown> {
-    if (this.backend === 'nanoclaw') {
+    if (this.backend !== 'openclaw') {
       return {
         groupFolder: `rts-${this.role}`,
         message: user,
@@ -139,7 +142,7 @@ export class ChatClient {
         console.warn(`${this.tag} HTTP ${r.status} — ${await safeReadText(r)}`);
         return { ok: false, error: `HTTP ${r.status}` };
       }
-      return this.backend === 'nanoclaw'
+      return this.backend !== 'openclaw'
         ? readNanoclawReply(await r.json(), this.tag)
         : readOpenAIReply(await r.json(), this.tag);
     } catch (err) {

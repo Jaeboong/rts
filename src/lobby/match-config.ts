@@ -19,9 +19,15 @@ export type AiIntervalMs = (typeof AI_INTERVAL_CHOICES_MS)[number];
 
 export const DEFAULT_MAP = '_default_';
 
+// How Claude is reached: the Nanoclaw bridge (subscription login, WSL) or the
+// Anthropic API directly with the app's CLAUDE_API_KEY.
+export const CLAUDE_BACKENDS = ['nanoclaw', 'api'] as const;
+export type ClaudeBackend = (typeof CLAUDE_BACKENDS)[number];
+
 export interface MatchConfig {
   readonly mapKey: string;
   readonly provider: Provider;
+  readonly claudeBackend: ClaudeBackend;
   readonly modelId: string | null;
   readonly effort: Effort | null;
   readonly fast: boolean;
@@ -42,6 +48,7 @@ export const STARTING_RESOURCES: Record<StartingResources, { readonly minerals: 
 export const DEFAULT_MATCH_CONFIG: MatchConfig = {
   mapKey: DEFAULT_MAP,
   provider: 'claude',
+  claudeBackend: 'nanoclaw',
   modelId: 'claude-opus-5-5',
   effort: 'medium',
   fast: false,
@@ -82,8 +89,10 @@ export function selectEffort(cfg: MatchConfig, effort: Effort): MatchConfig {
   return { ...cfg, effort };
 }
 
+// Fast mode is billed as API credits only, so on the subscription (Nanoclaw)
+// path it is never offered.
 export function fastAvailable(cfg: MatchConfig): boolean {
-  if (cfg.provider === 'scripted') return false;
+  if (cfg.provider !== 'claude' || cfg.claudeBackend !== 'api') return false;
   if (cfg.agentMode === 'team') return AGENT_ROLES.some((r) => findModel(cfg.team[r].modelId)?.supportsFast === true);
   return cfg.modelId !== null && findModel(cfg.modelId)?.supportsFast === true;
 }
@@ -91,6 +100,11 @@ export function fastAvailable(cfg: MatchConfig): boolean {
 export function setFast(cfg: MatchConfig, fast: boolean): MatchConfig {
   if (fast && !fastAvailable(cfg)) return cfg;
   return { ...cfg, fast };
+}
+
+export function setClaudeBackend(cfg: MatchConfig, claudeBackend: ClaudeBackend): MatchConfig {
+  const next = { ...cfg, claudeBackend };
+  return { ...next, fast: next.fast && fastAvailable(next) };
 }
 
 export function setAgentMode(cfg: MatchConfig, agentMode: AgentMode): MatchConfig {
@@ -120,6 +134,7 @@ export function normalizeMatchConfig(raw: unknown, mapKeys: readonly string[] = 
     ...d,
     ...modelDefaults(defaultModelFor(provider)),
     provider,
+    claudeBackend: pick<ClaudeBackend>(r.claudeBackend, CLAUDE_BACKENDS, d.claudeBackend),
     mapKey: typeof r.mapKey === 'string' && (r.mapKey === DEFAULT_MAP || mapKeys.includes(r.mapKey)) ? r.mapKey : DEFAULT_MAP,
     faction: pick<Faction>(r.faction, ['allies', 'axis'], d.faction),
     startingResources: pick<StartingResources>(r.startingResources, ['low', 'standard', 'high'], d.startingResources),
@@ -158,6 +173,10 @@ export function toRoleCallOptions(cfg: MatchConfig): Readonly<Record<AgentRole, 
   return { commander: out.commander ?? {}, production: out.production ?? {}, combat: out.combat ?? {} };
 }
 
+function apiTag(cfg: MatchConfig): string {
+  return cfg.provider === 'claude' && cfg.claudeBackend === 'api' ? ' (API)' : '';
+}
+
 const ROLE_SHORT: Record<AgentRole, string> = { commander: 'Cmd', production: 'Prod', combat: 'Cbt' };
 
 function shortModel(id: string): string {
@@ -167,7 +186,7 @@ function shortModel(id: string): string {
 export function describeOpponent(cfg: MatchConfig): string {
   if (cfg.provider === 'scripted') return 'Scripted AI';
   if (cfg.agentMode === 'team') {
-    const name = cfg.provider === 'claude' ? 'Claude team' : 'Codex team';
+    const name = cfg.provider === 'claude' ? `Claude team${apiTag(cfg)}` : 'Codex team';
     const roles = AGENT_ROLES.map((role) => {
       const r = cfg.team[role];
       return `${ROLE_SHORT[role]} ${shortModel(r.modelId)}${r.effort ? `/${r.effort}` : ''}`;
@@ -175,7 +194,7 @@ export function describeOpponent(cfg: MatchConfig): string {
     return [name, ...roles].join(' · ');
   }
   const model = cfg.modelId === null ? undefined : findModel(cfg.modelId);
-  const name = `${cfg.provider === 'claude' ? 'Claude' : 'Codex'} ${model?.label ?? 'default'}`;
+  const name = `${cfg.provider === 'claude' ? 'Claude' : 'Codex'} ${model?.label ?? 'default'}${apiTag(cfg)}`;
   const parts = [name];
   if (cfg.effort !== null) parts.push(`effort ${cfg.effort}`);
   if (cfg.fast) parts.push('fast');

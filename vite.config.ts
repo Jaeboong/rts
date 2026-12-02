@@ -18,6 +18,7 @@ export default defineConfig(({ mode }) => {
       apiBridgePlugin({
         nanoclawUrl: env.NANOCLAW_URL,
         nanoclawToken: env.NANOCLAW_TOKEN,
+        anthropicApiKey: env.CLAUDE_API_KEY || env.ANTHROPIC_API_KEY,
         openclawUrl: env.OPENCLAW_URL,
         openclawToken: env.OPENCLAW_GATEWAY_TOKEN,
         mapsDir: resolve(__dirname, 'public', 'maps'),

@@ -3,11 +3,17 @@ import { promises as fs } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { resolve, sep } from 'node:path';
 
+import { parseAgentRequest, runAgentRequest, sdkCreateMessage, type CreateMessage } from './anthropic.js';
+
 export interface ApiConfig {
   readonly nanoclawUrl?: string;
   readonly nanoclawToken?: string;
   readonly openclawUrl?: string;
   readonly openclawToken?: string;
+  /** Direct Anthropic API key (CLAUDE_API_KEY / ANTHROPIC_API_KEY). Never sent to the renderer. */
+  readonly anthropicApiKey?: string;
+  /** Test seam: replaces the SDK call made with anthropicApiKey. */
+  readonly anthropicCreate?: CreateMessage;
   readonly mapsDir: string;
   /** Read-only map dirs listed alongside mapsDir (e.g. maps bundled with the app). */
   readonly bundledMapsDirs?: readonly string[];
@@ -41,6 +47,8 @@ const ROUTES: Readonly<Record<string, Route>> = {
     proxy(req, res, cfg.nanoclawUrl, '/api/agent-message', cfg.nanoclawToken),
   '/api/openclaw': (cfg, req, res) =>
     proxy(req, res, cfg.openclawUrl, '/v1/chat/completions', cfg.openclawToken),
+  '/api/anthropic': anthropicMessage,
+  '/api/anthropic/status': anthropicStatus,
   '/api/start-backend': startBackend,
   '/api/maps/save': saveMap,
   '/api/maps': listMaps,
@@ -69,6 +77,28 @@ async function proxy(
   res.statusCode = upstream.status;
   res.setHeader('Content-Type', 'application/json');
   res.end(await upstream.text());
+}
+
+async function anthropicMessage(cfg: ApiConfig, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  if (req.method !== 'POST') return void sendStatus(res, 405);
+  const create = cfg.anthropicCreate ?? (cfg.anthropicApiKey ? sdkCreateMessage(cfg.anthropicApiKey) : null);
+  if (!create) return respondJson(res, 500, { success: false, error: 'CLAUDE_API_KEY not configured' });
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readBody(req));
+  } catch {
+    return respondJson(res, 400, { success: false, error: 'invalid JSON body' });
+  }
+  const parsed = parseAgentRequest(raw);
+  if (typeof parsed === 'string') return respondJson(res, 400, { success: false, error: parsed });
+  const reply = await runAgentRequest(create, parsed);
+  respondJson(res, 200, reply);
+}
+
+async function anthropicStatus(cfg: ApiConfig, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  if (req.method !== 'GET') return void sendStatus(res, 405);
+  const configured = Boolean(cfg.anthropicCreate ?? cfg.anthropicApiKey);
+  respondJson(res, 200, { ok: configured, message: configured ? 'API key configured' : 'CLAUDE_API_KEY not set' });
 }
 
 async function startBackend(cfg: ApiConfig, req: IncomingMessage, res: ServerResponse): Promise<void> {

@@ -6,6 +6,7 @@ import {
   normalizeMatchConfig,
   selectProvider,
   setAgentMode,
+  setClaudeBackend,
   setFast,
   setTeam,
   toRoleCallOptions,
@@ -42,7 +43,7 @@ describe('team config', () => {
   });
 
   it('fast applies only to roles whose model supports it', () => {
-    const fast = setFast(team, true);
+    const fast = setFast(setClaudeBackend(team, 'api'), true);
     expect(fast.fast).toBe(true);
     const opts = toRoleCallOptions(fast);
     expect(opts.commander.fast).toBe(true);

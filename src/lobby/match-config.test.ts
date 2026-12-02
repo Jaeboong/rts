@@ -7,10 +7,13 @@ import {
   selectEffort,
   selectModel,
   selectProvider,
+  setClaudeBackend,
   setFast,
   toLlmCallOptions,
 } from './match-config';
 import { MODEL_CATALOG } from './model-catalog';
+
+const API = setClaudeBackend(DEFAULT_MATCH_CONFIG, 'api');
 
 describe('model catalog', () => {
   it('offers only current Claude 5.x ids', () => {
@@ -43,14 +46,30 @@ describe('match config transitions', () => {
   });
 
   it('turns fast off when moving to a model without fast', () => {
-    const fastOpus = setFast(DEFAULT_MATCH_CONFIG, true);
+    const fastOpus = setFast(API, true);
     expect(fastOpus.fast).toBe(true);
     expect(selectModel(fastOpus, 'claude-sonnet-5-5').fast).toBe(false);
   });
 
   it('refuses to enable fast on an unsupported model', () => {
-    const sonnet = selectModel(DEFAULT_MATCH_CONFIG, 'claude-sonnet-5-5');
+    const sonnet = selectModel(API, 'claude-sonnet-5-5');
     expect(setFast(sonnet, true).fast).toBe(false);
+  });
+
+  it('offers fast mode only on the Anthropic API connection', () => {
+    expect(DEFAULT_MATCH_CONFIG.claudeBackend).toBe('nanoclaw');
+    expect(setFast(DEFAULT_MATCH_CONFIG, true).fast).toBe(false);
+    const fast = setFast(API, true);
+    expect(fast.fast).toBe(true);
+    expect(setClaudeBackend(fast, 'nanoclaw').fast).toBe(false);
+  });
+
+  it('keeps the Claude connection across provider switches and saves', () => {
+    expect(selectProvider(selectProvider(API, 'codex'), 'claude').claudeBackend).toBe('api');
+    expect(normalizeMatchConfig(JSON.parse(JSON.stringify(API))).claudeBackend).toBe('api');
+    expect(normalizeMatchConfig({ claudeBackend: 'bogus' }).claudeBackend).toBe('nanoclaw');
+    expect(normalizeMatchConfig({ provider: 'claude', fast: true }).fast).toBe(false);
+    expect(normalizeMatchConfig({ provider: 'claude', claudeBackend: 'api', fast: true }).fast).toBe(true);
   });
 
   it('keeps a still-valid effort across model changes', () => {
@@ -82,7 +101,7 @@ describe('normalizeMatchConfig', () => {
   });
 
   it('round-trips a full valid config', () => {
-    const cfg = setFast(selectEffort(selectModel(DEFAULT_MATCH_CONFIG, 'claude-fable-5-2'), 'xhigh'), true);
+    const cfg = setFast(selectEffort(selectModel(API, 'claude-fable-5-2'), 'xhigh'), true);
     const full = { ...cfg, faction: 'axis' as const, gameSpeed: 2 as const, aiIntervalMs: 8000 as const };
     expect(normalizeMatchConfig(JSON.parse(JSON.stringify(full)))).toEqual(full);
   });
@@ -90,8 +109,9 @@ describe('normalizeMatchConfig', () => {
 
 describe('toLlmCallOptions / describeOpponent', () => {
   it('maps a claude config to request options', () => {
-    const cfg = setFast(DEFAULT_MATCH_CONFIG, true);
+    const cfg = setFast(API, true);
     expect(toLlmCallOptions(cfg)).toEqual({ model: 'claude-opus-5-5', effort: 'medium', fast: true });
-    expect(describeOpponent(cfg)).toBe('Claude Opus 5.5 · effort medium · fast');
+    expect(describeOpponent(cfg)).toBe('Claude Opus 5.5 (API) · effort medium · fast');
+    expect(describeOpponent(DEFAULT_MATCH_CONFIG)).toBe('Claude Opus 5.5 · effort medium');
   });
 });

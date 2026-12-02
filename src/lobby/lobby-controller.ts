@@ -2,10 +2,17 @@ import './lobby.css';
 
 import { renderLobby } from './lobby-view';
 import { drawMapThumbnail, type MapPreview } from './map-thumbnail';
+import type { BackendKind } from './backend';
 import type { LobbyPhase, LobbyState } from './lobby-widgets';
 import { DEFAULT_MAP, DEFAULT_MATCH_CONFIG, describeOpponent, normalizeMatchConfig, type MatchConfig } from './match-config';
 
 const STORAGE_KEY = 'rts2.lobby.v1';
+
+const BACKEND_STARTING: Record<BackendKind, string> = {
+  claude: 'Starting Claude (Nanoclaw) backend… cold start can take 30–90s',
+  codex: 'Starting Codex (OpenClaw) backend… cold start can take 30–90s',
+  anthropic: 'Checking Anthropic API key…',
+};
 
 export interface StepResult {
   readonly ok: boolean;
@@ -16,7 +23,7 @@ export interface LobbyHost {
   readonly fetchMaps: () => Promise<readonly string[]>;
   readonly loadMapPreview: (mapKey: string) => Promise<MapPreview | null>;
   readonly loadCustomMap: (name: string) => Promise<StepResult>;
-  readonly startBackend: (kind: 'claude' | 'codex') => Promise<StepResult>;
+  readonly startBackend: (kind: BackendKind) => Promise<StepResult>;
   // Applies resources/speed/faction and installs the configured enemy player.
   readonly applyMatch: (cfg: MatchConfig) => void;
 }
@@ -82,9 +89,9 @@ export function mountLobby(container: HTMLElement, host: LobbyHost, onDismiss: (
       if (!res.ok) return setPhase({ kind: 'error', text: `Map failed: ${trimError(res.message)}` });
     }
     if (cfg.provider !== 'scripted') {
-      const name = cfg.provider === 'claude' ? 'Claude (Nanoclaw)' : 'Codex (OpenClaw)';
-      setPhase({ kind: 'busy', text: `Starting ${name} backend… cold start can take 30–90s` });
-      const res = await host.startBackend(cfg.provider);
+      const kind: BackendKind = cfg.provider === 'claude' && cfg.claudeBackend === 'api' ? 'anthropic' : cfg.provider;
+      setPhase({ kind: 'busy', text: BACKEND_STARTING[kind] });
+      const res = await host.startBackend(kind);
       if (!res.ok) return setPhase({ kind: 'error', text: `Backend failed: ${trimError(res.message)}` });
     }
     host.applyMatch(cfg);

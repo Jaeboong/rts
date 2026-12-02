@@ -146,6 +146,23 @@ describe('nanoclaw backend', () => {
       error: 'Agent response timed out',
     });
   });
+
+  it('anthropic backend posts the same body to the direct API route', async () => {
+    const mock = nanoclawFetch(VALID_DIRECTIVE);
+    const agent = new CommanderAgent({
+      fetchFn: mock.fn,
+      backend: 'anthropic',
+      systemPromptText: 'SYS',
+      llm: { model: 'claude-sonnet-5-5', effort: 'low' },
+    });
+    agent.tick(0, ctx(makeView()));
+    await flush();
+    const [call] = mock.calls;
+    expect(call.url).toBe('/api/anthropic');
+    expect(call.body).toMatchObject({ systemPrompt: 'SYS', model: 'claude-sonnet-5-5', effort: 'low' });
+    expect(mock.headers[0].get('x-openclaw-model')).toBeNull();
+    expect(agent.latestDirective()?.productionFocus).toBe('marine_mass');
+  });
 });
 
 describe('openclaw backend', () => {

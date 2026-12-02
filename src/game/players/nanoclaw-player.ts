@@ -32,6 +32,11 @@ export interface NanoclawPlayerOpts {
   readonly historyDepth?: number;
   /** Model / effort / fast-mode chosen in the lobby. Empty = host default. */
   readonly llm?: LlmCallOptions;
+  /**
+   * Sent as the request's system prompt. Required by the direct Anthropic API
+   * endpoint; Nanoclaw uses the group's CLAUDE.md when it is absent.
+   */
+  readonly systemPrompt?: string;
 }
 
 interface NanoclawResponse {
@@ -92,6 +97,7 @@ export class NanoclawPlayer implements Player {
   private readonly endpoint: string;
   private readonly historyDepth: number;
   private readonly llmFields: Record<string, string>;
+  private readonly systemPrompt: string | undefined;
   // Ring buffer of recent exchanges for the in-game inspector panel.
   private exchanges: AIExchange[] = [];
   private readonly historyCap = 10;
@@ -126,6 +132,7 @@ export class NanoclawPlayer implements Player {
     this.endpoint = opts.endpoint ?? '/api/nanoclaw';
     this.historyDepth = opts.historyDepth ?? 5;
     this.llmFields = nanoclawBodyFields(opts.llm ?? {});
+    this.systemPrompt = opts.systemPrompt;
     this.eventTracker = new EventTracker(team);
     this.rallyTracker = new RallyTracker(team);
   }
@@ -203,6 +210,7 @@ export class NanoclawPlayer implements Player {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...this.llmFields,
+          ...(this.systemPrompt !== undefined ? { systemPrompt: this.systemPrompt } : {}),
           groupFolder: this.groupFolder,
           message: prompt,
           // Tool-use mode + grown prompt (decision history /
@@ -312,6 +320,7 @@ export class NanoclawPlayer implements Player {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...this.llmFields,
+          ...(this.systemPrompt !== undefined ? { systemPrompt: this.systemPrompt } : {}),
           groupFolder: this.groupFolder,
           message:
             'Warmup ping. The full game manual is in your CLAUDE.md system prompt — confirm you have it loaded by replying with the empty JSON array `[]` ONLY (no fences, no commentary).',

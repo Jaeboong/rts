@@ -51,7 +51,8 @@ src/
 
 - `server/api.ts` — `/api/*` 핸들러(openclaw·nanoclaw 프록시, start-backend, maps). Vite dev 플러그인과 Electron 메인이 **같은 코드**를 마운트한다. 토큰은 Node 쪽에서만 읽고 렌더러로 가지 않는다 → 렌더러에서 SDK 직접 호출·`VITE_` 키 금지, 항상 상대경로 `/api/*`.
 - `electron/main.ts` — 127.0.0.1 임의 포트에 `dist/` + `/api/*` HTTP 서버를 띄우고 BrowserWindow로 연다 (contextIsolation, sandbox).
-- 설정: 개발 실행은 저장소 루트 `.env`, 설치본은 `%APPDATA%/RTS2/config.env` (같은 키: `OPENCLAW_URL`, `OPENCLAW_GATEWAY_TOKEN`, `NANOCLAW_URL`, `NANOCLAW_TOKEN`).
+- 설정: 개발 실행은 저장소 루트 `.env`, 설치본은 `%APPDATA%/RTS2/config.env` (같은 키: `OPENCLAW_URL`, `OPENCLAW_GATEWAY_TOKEN`, `NANOCLAW_URL`, `NANOCLAW_TOKEN`, `CLAUDE_API_KEY`).
+- Claude 연결: 로비 Connection 토글로 Nanoclaw(구독) ↔ Anthropic API(`CLAUDE_API_KEY`, `server/anthropic.ts` → `/api/anthropic`) 선택. 요청/응답 모양은 Nanoclaw와 같다. Fast mode는 API 연결에서만 켜진다.
 - 맵: 설치본은 `%APPDATA%/RTS2/maps`에 저장, 앱에 묶인 `dist/maps`도 목록에 같이 뜬다.
 
 ## 컨벤션

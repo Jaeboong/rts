@@ -9,6 +9,7 @@ import { NanoclawPlayer } from '../game/players/nanoclaw-player';
 import { OpenClawPlayer } from '../game/players/openclaw-player';
 import { ScriptedAI } from '../game/players/scripted-ai';
 import type { Player } from '../game/players/types';
+import singleAgentSystemPrompt from '../game/players/prompts/single-agent-system.md?raw';
 import type { World } from '../game/world';
 
 import { toLlmCallOptions, toRoleCallOptions, type MatchConfig } from './match-config';
@@ -26,13 +27,21 @@ export function createEnemyPlayer(cfg: MatchConfig, world: World): Player {
 }
 
 // Lobby "3-agent team": Commander + Production + Combat, each with its own
-// model and effort. Claude calls are fresh, tool-less Nanoclaw requests, so
-// context does not accumulate. "Single agent" keeps one conversational player.
+// model and effort. Claude calls are fresh, tool-less requests (Nanoclaw or
+// the Anthropic API directly), so context does not accumulate. "Single agent"
+// keeps one conversational player on Nanoclaw; on the API each call is fresh
+// and carries the game manual as its system prompt.
 function createClaudePlayer(cfg: MatchConfig): Player {
+  const api = cfg.claudeBackend === 'api';
   if (cfg.agentMode !== 'team') {
-    return new NanoclawPlayer('enemy', { intervalMs: cfg.aiIntervalMs, llm: toLlmCallOptions(cfg) });
+    return new NanoclawPlayer('enemy', {
+      intervalMs: cfg.aiIntervalMs,
+      llm: toLlmCallOptions(cfg),
+      ...(api ? { endpoint: '/api/anthropic', systemPrompt: singleAgentSystemPrompt } : {}),
+    });
   }
-  return withInspector(createMultiAgentPlayer('enemy', 'nanoclaw', teamRoles(cfg)), 'claude');
+  const backend = api ? 'anthropic' : 'nanoclaw';
+  return withInspector(createMultiAgentPlayer('enemy', backend, teamRoles(cfg)), `claude ${backend}`);
 }
 
 function createCodexPlayer(cfg: MatchConfig): Player {
